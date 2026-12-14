@@ -1,0 +1,7 @@
+{
+  "_note": "PLACEHOLDER — Frozen test-set seed, SHA256 file hashes, and 70/30 token-split seed. Frozen on Day 1 evening; test sets must match hashes here and are evaluated once after JS parity passes (see D6 in docs/06-decisions.md and docs/08-contracts.md).",
+  "schema_version": "0.0.0-placeholder",
+  "dataset_split_seed": null,
+  "lexicon_split_seed": null,
+  "sha256_hashes": {}
+}

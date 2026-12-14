@@ -1,0 +1,58 @@
+# ==============================================================================
+# Datasets & Large Wordlists (NEVER commit raw or processed password datasets)
+# ==============================================================================
+data/raw/*
+!data/raw/.gitkeep
+
+data/processed/*
+!data/processed/.gitkeep
+
+data/**/*.csv
+data/**/*.tsv
+data/**/*.parquet
+
+# Wordlists / raw text dumps (keep requirements.txt)
+*.txt
+!requirements.txt
+*.lst
+*.dic
+
+# ==============================================================================
+# Generated Extension Sync Assets (populated by extension/sync_shared.js)
+# ==============================================================================
+extension/data/*
+!extension/data/.gitkeep
+
+# ==============================================================================
+# Disallowed / Binary Model Artifacts (JSON is the only supported export format)
+# ==============================================================================
+*.pkl
+*.pickle
+*.joblib
+*.onnx
+*.h5
+*.pt
+*.pth
+
+# ==============================================================================
+# Node, Build & Packaging
+# ==============================================================================
+node_modules/
+dist/
+*.zip
+
+# ==============================================================================
+# Python, Notebooks, Environments & OS Artifacts
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+.env
+.env.*
+.DS_Store
+Thumbs.db

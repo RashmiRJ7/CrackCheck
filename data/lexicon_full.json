@@ -1,0 +1,10 @@
+{
+  "_note": "PLACEHOLDER — 100% Indic tokens (Indian names, cities, Kannada/Hindi words). LABELLING ONLY: read exclusively by ml/build_dataset.py and ml/make_indic_testset.py; NEVER read by ml/features.py, shared/rules.json, ml/train.py, or extension/ (see D2 in docs/06-decisions.md).",
+  "schema_version": "0.0.0-placeholder",
+  "categories": {
+    "indian_names": [],
+    "indian_cities": [],
+    "kannada_words": [],
+    "hindi_words": []
+  }
+}

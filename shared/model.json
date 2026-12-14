@@ -1,0 +1,14 @@
+{
+  "_status": "PLACEHOLDER — TO BE POPULATED by Member 2 on Day 2 noon after declaring winning model (D11; JSON only, < 3 MB)",
+  "schema_version": "0.0.0-placeholder",
+  "model_type": null,
+  "split_operator": null,
+  "classes": [
+    "Weak",
+    "Moderate",
+    "Strong",
+    "Very Strong"
+  ],
+  "feature_names": [],
+  "feature_groups": {}
+}

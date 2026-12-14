@@ -1,0 +1,14 @@
+# Intended Python dependencies for offline training, evaluation, and optional dashboard.
+# Versions are intentionally unpinned during Day 0 setup; Member 2 will pin exact
+# tested versions (e.g., via `pip freeze > requirements.txt` or pinned ranges) on Day 1.
+
+scikit-learn
+xgboost
+zxcvbn
+shap
+pandas
+numpy
+matplotlib
+plotly
+streamlit
+pytest
