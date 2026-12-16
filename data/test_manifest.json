@@ -1,7 +1,89 @@
 {
-  "_note": "PLACEHOLDER — Frozen test-set seed, SHA256 file hashes, and 70/30 token-split seed. Frozen on Day 1 evening; test sets must match hashes here and are evaluated once after JS parity passes (see D6 in docs/06-decisions.md and docs/08-contracts.md).",
-  "schema_version": "0.0.0-placeholder",
-  "dataset_split_seed": null,
-  "lexicon_split_seed": null,
-  "sha256_hashes": {}
+  "schema_version": "1.0",
+  "dataset_split_seed": 42,
+  "lexicon_split_seed": 42,
+  "sha256_hashes": {
+    "test_general.csv": "84f0e7357201c8e94d57db4e6e4bfc044a9ba23be7e0260e19b1ffb3bdce4435",
+    "test_freq_weak.csv": "3490d82e5cc853020799aed655c851cc8d741f4f5b1917a289728790406d5246"
+  },
+  "dataset_sources": [
+    {
+      "source": "seclists_top1m",
+      "filename": "seclists_top1m.txt",
+      "sha256": "424a3e03a17df0a2bc2b3ca749d81b04e79d59cb7aeec8876a5a3f308d0caf51",
+      "rows_read": 1000000,
+      "clean_unique_rows": 999994
+    },
+    {
+      "source": "rockyou",
+      "filename": "rockyou_sample.txt",
+      "sha256": "fcadb97468d8710b348c7e1bdcdb63061b08f4d24b300819c5094c90ab24a46c",
+      "rows_read": 160000,
+      "clean_unique_rows": 155444
+    },
+    {
+      "source": "seclists_common_10k",
+      "filename": "seclists_common_10k.txt",
+      "sha256": "69433879572ecc99a6480d209d9200666a8e32db9eb7995eb61d4527c1902902",
+      "rows_read": 10001,
+      "clean_unique_rows": 179
+    },
+    {
+      "source": "synthetic_strong",
+      "filename": "synthetic_strong.csv",
+      "sha256": "c44d202aa19222838e3e7d0f2179b93984ddc38820084acdb6f0edefe174f1ac",
+      "rows_read": 165000,
+      "clean_unique_rows": 164997
+    },
+    {
+      "source": "synthetic_indic",
+      "filename": "synthetic_indic_counterexamples.csv",
+      "sha256": "5d0f3b131e3f9a3f74c4cdd33778fc174fba225663103f2a4bf2718d7279831b",
+      "rows_read": 25000,
+      "clean_unique_rows": 25000
+    }
+  ],
+  "counts": {
+    "train": 144750,
+    "val": 18049,
+    "test_general": 18818,
+    "test_freq_weak": 2000,
+    "test_indic_seen": null,
+    "test_indic_heldout": null
+  },
+  "dropped": {
+    "non_ascii": 2,
+    "over_128": 0,
+    "empty": 1,
+    "duplicates": 14384,
+    "leak_train": 5793,
+    "leak_val": 769,
+    "tier_balance": 0
+  },
+  "tier_distribution": {
+    "train": {
+      "Weak": 49776,
+      "Moderate": 28158,
+      "Strong": 16084,
+      "Very Strong": 50732
+    },
+    "val": {
+      "Weak": 6223,
+      "Moderate": 3522,
+      "Strong": 2008,
+      "Very Strong": 6296
+    },
+    "test_general": {
+      "Weak": 6281,
+      "Moderate": 3589,
+      "Strong": 2140,
+      "Very Strong": 6808
+    },
+    "test_freq_weak": {
+      "Weak": 2000,
+      "Moderate": 0,
+      "Strong": 0,
+      "Very Strong": 0
+    }
+  }
 }

@@ -22,7 +22,7 @@ CATEGORY_ORDER: tuple[str, ...] = (
 
 COMMON_TOKENS_META: dict[str, object] = {
     "top_n": 5000,
-    "min_doc_freq": 20,
+    "min_doc_freq": 3,
     "min_token_len": 4,
     "token_definition": "maximal [a-z]+ runs of the lowercased raw password",
     "source": "train split, real-leak rows only (no synthetic rows), after the D3 leak filter",

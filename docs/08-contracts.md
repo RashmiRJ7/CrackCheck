@@ -243,7 +243,7 @@ Planned fields per rule object (to confirm in Day 1 alignment):
   "common_tokens": ["..."],
   "common_tokens_meta": {
     "top_n": 5000,
-    "min_doc_freq": 20,
+    "min_doc_freq": 3,
     "min_token_len": 4,
     "token_definition": "maximal [a-z]+ runs of the lowercased raw password",
     "source": "train split, real-leak rows only (no synthetic rows), after the D3 leak filter",
@@ -252,6 +252,7 @@ Planned fields per rule object (to confirm in Day 1 alignment):
 }
 ```
 *(42 is illustrative; the real value is chosen by Member 1 and must equal `lexicon_split_seed` in `data/test_manifest.json`.)*
+*(`min_doc_freq` note: Lowered from 20 to 3 because the source data is deduplicated, so document frequency is low (max token DF about 76 over 85,893 rows).)*
 
 ### 5.2 Field Specifications
 - **`schema_version`:** `string` (`"1.0"`).
@@ -261,7 +262,7 @@ Planned fields per rule object (to confirm in Day 1 alignment):
 - **`common_tokens`:** `string[]` — a **SEPARATE** top-level key, **NOT** part of `categories`, so it never leaks into `IndicLexicon` features. Format: lowercase `[a-z]`, length `>= 4`, deduplicated. Order: document frequency descending, ties alphabetical (deterministic output).
 - **`common_tokens_meta`:**
   - `top_n`: `5000`
-  - `min_doc_freq`: `20`
+  - `min_doc_freq`: `3`
   - `min_token_len`: `4`
   - `token_definition`: `"maximal [a-z]+ runs of the lowercased raw password"`
   - `source`: `"train split, real-leak rows only (no synthetic rows), after the D3 leak filter"`
@@ -271,7 +272,7 @@ Planned fields per rule object (to confirm in Day 1 alignment):
 - **Build rules for `common_tokens` (owner: Member 1, in `ml/build_dataset.py`):**
   1. Use **TRAIN** rows only: never val, test, or the raw list. Use **real-leak rows only**: never synthetic or Diceware rows.
   2. Build **AFTER** the D3 leak filter, and additionally subtract every held-out Indic token (belt and braces).
-  3. Rank by **document frequency** (number of distinct passwords containing the token), not raw counts. Keep the top `5,000` with document frequency `>= 20`.
+  3. Rank by **document frequency** (number of distinct passwords containing the token), not raw counts. Keep the top `5,000` with document frequency `>= 3`.
   4. Labels are never used when ranking.
   5. `common_tokens` may overlap `categories`; that is allowed.
 - **Leakage test requirement:** `tests/test_no_leakage.py` must also scan `common_tokens` for any held-out token.
