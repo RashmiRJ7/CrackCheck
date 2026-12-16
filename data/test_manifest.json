@@ -4,7 +4,9 @@
   "lexicon_split_seed": 42,
   "sha256_hashes": {
     "test_general.csv": "84f0e7357201c8e94d57db4e6e4bfc044a9ba23be7e0260e19b1ffb3bdce4435",
-    "test_freq_weak.csv": "3490d82e5cc853020799aed655c851cc8d741f4f5b1917a289728790406d5246"
+    "test_freq_weak.csv": "3490d82e5cc853020799aed655c851cc8d741f4f5b1917a289728790406d5246",
+    "test_indic_seen.csv": "f3b7ef02560ffff62a56a360a9f9ea80b7f2485b89c1c920c7bbe06612cc848d",
+    "test_indic_heldout.csv": "a310dd375dd56cb70539b77cd55b04561b22fc85a980ea803309d59b30261ad0"
   },
   "dataset_sources": [
     {
@@ -48,8 +50,8 @@
     "val": 18049,
     "test_general": 18818,
     "test_freq_weak": 2000,
-    "test_indic_seen": null,
-    "test_indic_heldout": null
+    "test_indic_seen": 3000,
+    "test_indic_heldout": 3000
   },
   "dropped": {
     "non_ascii": 2,
@@ -84,6 +86,18 @@
       "Moderate": 0,
       "Strong": 0,
       "Very Strong": 0
+    },
+    "test_indic_seen": {
+      "Weak": 750,
+      "Moderate": 750,
+      "Strong": 750,
+      "Very Strong": 750
+    },
+    "test_indic_heldout": {
+      "Weak": 750,
+      "Moderate": 750,
+      "Strong": 750,
+      "Very Strong": 750
     }
   }
 }
