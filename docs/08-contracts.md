@@ -55,7 +55,7 @@ Given a password string `pw`, the estimator returns:
 - **Out-of-Domain Dataset Rows:** Member 1 drops rows containing code points outside `0x20`–`0x7E` and rows longer than `128` code points (before labelling) from train/val/test, and records both dropped counts (`non-ASCII`, `>128`) separately in `data/test_manifest.json`. Unicode passwords are out of scope and must be disclosed in report limitations.
 - **Leetspeak Map (single normaliser; Member 3's `shared/rules.json` MUST use the identical map):**
   - `@ -> a`, `4 -> a`, `0 -> o`, `1 -> i`, `3 -> e`, `$ -> s`, `5 -> s`, `7 -> t`
-  - **Note:** `1 -> i` is **PROVISIONAL**. Revisit in the Day 2 noon window using a count of which choice (`i` vs `l`) yields more extra lexicon matches on the 10k sample. Not applied: `!`, `2`, `8`, `9` (deliberate).
+  - **Note:** `1 -> i` is **FINAL** (confirmed on `train.csv` real rows: `1 -> i` beat `1 -> l` 31–4 on flanked leetspeak and 20–6 on `shared/lexicon.json`). Not applied: `!`, `2`, `8`, `9` (deliberate).
 - **Lexicon Source:** Only `shared/lexicon.json` (70% split). Never read `data/lexicon_full.json`.
 - **Anti-Leakage Rule (D13):** `zxcvbn` outputs are never used as ML features.
 
@@ -177,29 +177,50 @@ while i < n:
 | 17 | `word_plus_suffix` | `0.0` | `1.0` |
 | 18 | `capitalised_first_only` | `0.0` | `1.0` |
 
-### 2.7 Deliberate v0 Limits
+### 2.7 Deliberate v0 Limits (Frozen)
 - **Unicode out of scope:** Code points outside `0x20`–`0x7E` map to `"?"`; non-ASCII rows are dropped from datasets.
-- **Same-row keyboard walks only:** Cross-row diagonal/vertical walks (`1qaz`, `zaq1`) are deferred to the Day 2 noon window.
-- **`1 -> i` is provisional:** Revisit `1 -> i` vs `1 -> l` at Day 2 noon using extra-match counts on the 10k sample.
+- **Same-row keyboard walks only (final):** Cross-row diagonal/vertical walks (`1qaz`, `zaq1`) were tested in Step F and dropped val macro-F1 (`-0.0002`, within seed noise); 24-feature v0 spec is frozen with no feature tweak.
+- **`1 -> i` is FINAL:** Confirmed on `train.csv` real rows (`31` vs `4` on flanked leetspeak `[a-z]1[a-z]`, `20` vs `6` on `shared/lexicon.json`); no change to `LEET_MAP`.
 - **Substring lexicon semantics for features:** Lexicon features match non-overlapping substrings (`length >= 4`) on `norm`, whereas `shared/rules.json` enforces whole-token semantics (D10).
-- **Note for Section 3 (`shared/model.json`) owner:** If Logistic Regression wins model selection, `shared/model.json` must also export its fitted `StandardScaler` parameters (`mean` and `scale` arrays) for identical JS preprocessing.
 
 ---
 
 ## 3. `shared/model.json` Schema
 
-> **Status: STUB — TO BE FILLED in Day 1 alignment hour** (Exact export structure finalized when winner is chosen by Day 2 noon; size must be `< ~3 MB`, `max_depth <= 12`, `n_estimators <= 60`, `min_samples_leaf >= 20`).
+> **Status: FROZEN (Day 2 Noon Winner = XGBoost `XGB_08`)** — Exported from `model.save_model(format="json")` with exact `float32` values (9 significant digits). Size must be `< 3,000,000` bytes (`max_depth <= 12`, `n_estimators <= 60`). *6-decimal rounding is NOT used for XGBoost because it caused 16 validation prediction flips (`max |Δprob| = 0.5497`), whereas exact `float32` (9 sig figs) from `save_model(format="json")` achieves 0/18,049 flips.*
 
-Expected top-level metadata fields to lock:
+### Top-Level Fields
 | Key | Type | Description |
 | :--- | :--- | :--- |
-| `schema_version` | `string` | *TO BE FILLED (e.g., `"1.0"`)* |
-| `model_type` | `string` | One of `"logistic_regression"`, `"decision_tree"`, `"random_forest"`, `"xgboost"` |
-| `split_operator` | `string` | `"<="` for scikit-learn models, `"<"` for XGBoost (D12) |
-| `classes` | `string[]` | Ordered class labels `["Weak", "Moderate", "Strong", "Very Strong"]` |
-| `feature_names` | `string[]` | Ordered list matching Section 2 feature table |
-| `feature_groups` | `object` | Mapping from feature group name -> feature indices + neutral baseline values (for ablation) |
-| `weights` / `trees` | `object / array` | *TO BE FILLED based on winning model structure* |
+| `schema_version` | `string` | `"1.0"` |
+| `model_type` | `string` | `"xgboost"` |
+| `split_operator` | `string` | `"<"` (`if float32(fv[feat]) < float32(thresh) then left else right`, D12) |
+| `classes` | `string[]` | `["Weak", "Moderate", "Strong", "Very Strong"]` (`0..3`) |
+| `n_classes` | `integer` | `4` |
+| `feature_names` | `string[]` | Canonical 24-name list matching Section 2.4 |
+| `feature_groups` | `object` | Map of all 10 group names -> `{ "indices": int[], "neutral": float[] }` (`float32` training medians on `train.csv`, `0.0` for boolean flags, used for on-device ablation in `extension/lib/analyze.js`) |
+| `scaler` | `null` | `null` (no scaling required for XGBoost) |
+| `base_score` | `float[4]` | Per-class prior log-odds vector from `learner.learner_model_param.base_score` (`boost_from_average="1"`), stored as exact `float32` (9 sig figs) |
+| `tree_info` | `int[]` | Class index (`0..3`) that each tree in `trees` contributes to (read directly from `learner.gradient_booster.model.tree_info`, length `n_estimators * 4 = 240`) |
+| `trees` | `Array<XgbTree>` | `240` flattened numerical trees (`split_type == 0`, `default_left == 0` -> missing values go `right`; features guarantee zero `NaN`/`Inf`) |
+| `tie_break` | `string` | `"lowest_index"` (first `argmax` index wins on exact tie, matching `np.argmax`) |
+| `training_meta` | `object` | `{ "seed": 42, "params": object, "val_macro_f1": float, "train_sha256": string, "val_sha256": string, "lexicon_sha256": string, "features_py_sha256": string }` |
+| `golden_tests_ref` | `object` | `{ "path": "shared/golden_tests.json", "tolerance": 1e-6, "n_cases": int }` |
+
+### `XgbTree` Node Arrays & Inference Rule
+Each entry in `trees` has parallel node arrays of length `n_nodes`:
+- `left`: `int[]` (`-1` on leaves; child index when `fv[feat[nid]] < thresh[nid]`)
+- `right`: `int[]` (`-1` on leaves; child index when `fv[feat[nid]] >= thresh[nid]` or missing)
+- `feat`: `int[]` (`0..23` feature index on internal nodes, `-1` on leaves)
+- `thresh`: `number[]` (split threshold stored as exact `float32` at 9 sig figs; `0` on leaves)
+- `leaf`: `number[]` (leaf margin value stored as exact `float32` at 9 sig figs; `0.0` on internal nodes)
+
+**Inference (Python & JS):**
+1. Compute `fv[0..23]` as `float32` (`Math.fround()` per feature in JS).
+2. Initialize `margins = [...base_score]`.
+3. For `t = 0 .. trees.length - 1`: start at `nid = 0`; while `left[nid] !== -1`, compare `fv[feat[nid]] < Math.fround(thresh[nid])` (in JS) / `np.float32` (in Python) to branch `left[nid]` else `right[nid]`; add `leaf[nid]` to `margins[tree_info[t]]`.
+4. Numerically stable softmax: `mMax = max(margins)`; `exps[c] = exp(margins[c] - mMax)`; `probs[c] = exps[c] / sum(exps)`.
+5. Predicted tier = `classes[argmax(probs)]` (`lowest_index` on tie).
 
 ---
 
