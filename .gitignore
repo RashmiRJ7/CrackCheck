@@ -50,9 +50,12 @@ __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
 .venv/
+.venv-ml/
 venv/
 env/
 .env
 .env.*
 .DS_Store
 Thumbs.db
+docs/Member 2 Playbook*
+exercise_*.py
