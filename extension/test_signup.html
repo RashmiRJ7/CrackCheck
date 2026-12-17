@@ -2,3 +2,32 @@
   Placeholder local demo-fallback signup page (standard, confirm-password, show/hide toggle, React-like inputs).
   Owner: Member 4 | Docs: docs/03-architecture.md (On-device extension), docs/06-decisions.md (D14)
 -->
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CrackCheck local signup test</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 18px;color:#172033}
+label{display:block;margin:18px 0 6px}input{box-sizing:border-box;width:100%;padding:11px;border:1px solid #aab4c4;border-radius:7px}
+button{margin-top:12px;padding:8px 12px}
+</style>
+</head>
+<body>
+<h1>Test signup form</h1>
+<p>Use dummy passwords only. This page is a local integration test, not a real account form.</p>
+<form>
+<label for="email">Email</label><input id="email" type="email" autocomplete="email">
+<label for="pw">Create password</label><input id="pw" type="password" autocomplete="new-password">
+<label for="confirm">Confirm password</label><input id="confirm" type="password" autocomplete="new-password">
+<button type="button" id="toggle">Show / hide passwords</button>
+</form>
+<script>
+document.getElementById("toggle").addEventListener("click",()=>{
+  for(const el of [document.getElementById("pw"),document.getElementById("confirm")])
+    el.type = el.type === "password" ? "text" : "password";
+});
+</script>
+</body>
+</html>

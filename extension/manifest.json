@@ -1,6 +1,39 @@
 {
-  "_note": "PLACEHOLDER — Chrome Manifest V3 configuration (content_scripts all_frames: true, web_accessible_resources for extension/data/*.json; zero external network permissions). See docs/03-architecture.md (On-device extension) and docs/06-decisions.md (D8, D14).",
   "manifest_version": 3,
-  "name": "CrackCheck — Password Strength & Guessability Estimator (Placeholder)",
-  "version": "0.0.0"
+  "name": "CrackCheck \u2014 Password Strength Estimator",
+  "version": "1.0.0",
+  "description": "Estimates password strength locally in your browser.",
+  "permissions": [],
+  "host_permissions": [],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CrackCheck"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle",
+      "js": [
+        "lib/features.js",
+        "lib/model.js",
+        "lib/rules.js",
+        "lib/analyze.js",
+        "content.js"
+      ]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "data/*.json",
+        "vendor/zxcvbn.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
 }

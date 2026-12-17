@@ -2,3 +2,25 @@
   Placeholder MV3 extension popup UI (status, privacy guarantee, optional manual tester; no storage).
   Owner: Member 4 | Docs: docs/03-architecture.md (On-device extension), docs/06-decisions.md (D8)
 -->
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CrackCheck</title>
+<style>
+body{font:14px system-ui,sans-serif;width:280px;margin:0;padding:16px;color:#172033}
+h1{font-size:18px;margin:0 0 8px}p{color:#526078;line-height:1.5}
+.status{padding:10px;border-radius:8px;background:#f1f5f9;margin:12px 0}
+small{color:#64748b}
+</style>
+</head>
+<body>
+<h1>CrackCheck</h1>
+<p>Local password strength estimation for signup and reset forms.</p>
+<div class="status" id="status">Extension is active.</div>
+<p><strong>Privacy:</strong> Passwords are processed in your browser. This extension does not intentionally send or store passwords.</p>
+<small>Model and feature assets are loaded only when a supported password field is used.</small>
+<script src="popup.js"></script>
+</body>
+</html>
