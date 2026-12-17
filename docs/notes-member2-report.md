@@ -1,3 +1,5 @@
+> **SUPERSEDED:** This file documents the Phase 1–2 24-feature model (val macro-F1 0.8315). The shipped model is the 30-feature model described in docs/notes-member2-final.md and docs/notes-independence.md. Do not quote numbers from this file in the final report.
+
 # Member 2 Report Notes — Features, Model Selection, Parity, Latency & Frozen ML Evaluation
 
 > **Disclosures:** All ground-truth labels (`Weak`, `Moderate`, `Strong`, `Very Strong`) come from the offline `zxcvbn` oracle augmented with `data/lexicon_full.json` (100% Indic lexicon), measuring agreement with an Indic-aware `zxcvbn` attacker model rather than real-world GPU cracking experiments. Both `test_indic_seen.csv` and `test_indic_heldout.csv` are **synthetic** template-generated test sets. This document reports **ML-only** (`shared/model.json`, `XGB_08`) performance; deterministic hybrid rules (`shared/rules.json`) are currently a placeholder stub being built by Member 3.
