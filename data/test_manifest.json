@@ -6,7 +6,10 @@
     "test_general.csv": "84f0e7357201c8e94d57db4e6e4bfc044a9ba23be7e0260e19b1ffb3bdce4435",
     "test_freq_weak.csv": "3490d82e5cc853020799aed655c851cc8d741f4f5b1917a289728790406d5246",
     "test_indic_seen.csv": "f3b7ef02560ffff62a56a360a9f9ea80b7f2485b89c1c920c7bbe06612cc848d",
-    "test_indic_heldout.csv": "a310dd375dd56cb70539b77cd55b04561b22fc85a980ea803309d59b30261ad0"
+    "test_indic_heldout.csv": "a310dd375dd56cb70539b77cd55b04561b22fc85a980ea803309d59b30261ad0",
+    "test_general_v2.csv": "3f9daf7e6e54f6e74c40ad0776f686f3b552e2e51bbe42e062adc6bc00f7c7d5",
+    "test_indic_heldout_v2.csv": "5700d1909cf480fe84d69a62da609d067e03df596ec112a6f41326cab70c6bbf",
+    "test_indic_heldout_v3.csv": "0c19cbb5628cf7992684fbc0c35bea5cb3ea02a811bf19f1a900d1c180a0cc95"
   },
   "dataset_sources": [
     {
@@ -51,7 +54,10 @@
     "test_general": 18818,
     "test_freq_weak": 2000,
     "test_indic_seen": 3000,
-    "test_indic_heldout": 3000
+    "test_indic_heldout": 3000,
+    "test_general_v2": 18000,
+    "test_indic_heldout_v2": 3000,
+    "test_indic_heldout_v3": 3000
   },
   "dropped": {
     "non_ascii": 2,
@@ -94,6 +100,24 @@
       "Very Strong": 750
     },
     "test_indic_heldout": {
+      "Weak": 750,
+      "Moderate": 750,
+      "Strong": 750,
+      "Very Strong": 750
+    },
+    "test_general_v2": {
+      "Weak": 5469,
+      "Moderate": 3737,
+      "Strong": 2176,
+      "Very Strong": 6618
+    },
+    "test_indic_heldout_v2": {
+      "Weak": 750,
+      "Moderate": 750,
+      "Strong": 750,
+      "Very Strong": 750
+    },
+    "test_indic_heldout_v3": {
       "Weak": 750,
       "Moderate": 750,
       "Strong": 750,

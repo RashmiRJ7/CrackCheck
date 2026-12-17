@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ml import cache_features, export_model, features
+from ml import cache_features, export_model, features, train_final
 
 MODEL_PATH = Path("shared/model.json")
 GOLDEN_PATH = Path("shared/golden_tests.json")
@@ -49,6 +49,8 @@ def check_golden_parity_against_model(
     )
 
     lex = features.load_lexicon()
+    dict_ranks = features.load_dict_ranks()
+    indic_trigrams = features.load_indic_trigrams()
     classes = list(model_dict["classes"])
     max_prob_diff = 0.0
 
@@ -59,8 +61,12 @@ def check_golden_parity_against_model(
         exp_probs = case["expected_probabilities"]
         exp_tier = case["expected_ml_tier"]
 
-        got_feats = features.extract(pw, lexicon=lex)
-        assert len(got_feats) == len(exp_feats) == 24, f"{cid}: feature length mismatch."
+        got_feats = features.extract(
+            pw, lexicon=lex, dict_ranks=dict_ranks, indic_trigrams=indic_trigrams
+        )
+        assert len(got_feats) == len(exp_feats) == len(features.FEATURE_NAMES) == 30, (
+            f"{cid}: feature length mismatch."
+        )
         for f_idx, (gf, ef) in enumerate(zip(got_feats, exp_feats)):
             assert abs(gf - ef) <= tol, (
                 f"{cid} feature[{f_idx}] ({features.FEATURE_NAMES[f_idx]}) mismatch: "
@@ -104,7 +110,11 @@ def test_golden_matches_live_xgboost_library() -> None:
     classes = list(model_dict["classes"])
     cases = golden["cases"]
 
-    xgb = export_model.train_xgb_08(cache["X_train"], cache["y_train"])
+    strength = str(
+        (model_dict.get("training_meta") or {}).get("augmentation", {}).get("strength", "0x")
+    )
+    X_tr_aug, y_tr_aug, _ = train_final.get_augmented_train_arrays(strength)
+    xgb = export_model.train_xgb_08(X_tr_aug, y_tr_aug)
     X_gold = np.asarray([c["features"] for c in cases], dtype=np.float32)
     lib_probs = xgb.predict_proba(X_gold)
 

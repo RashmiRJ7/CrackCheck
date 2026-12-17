@@ -1,9 +1,9 @@
-"""Retrain winning XGB_08 model from feature cache and export shared/model.json.
+"""Retrain final XGB_08 model on 30 features + token-dropout augmentation and export shared/model.json.
 
 Owner: Member 2
-Inputs: data/processed/cache/features_cache.npz & features_meta.json
-Outputs: shared/model.json (< 3,000,000 bytes)
-Docs: docs/08-contracts.md (Section 3), docs/06-decisions.md (D11, D12)
+Inputs: data/processed/cache/features_cache.npz & features_meta.json, data/processed/models/train_final_summary.json
+Outputs: shared/model.json (< 2,000,000 bytes working limit; < 3,000,000 bytes hard cap)
+Docs: docs/08-contracts.md (Section 3), docs/06-decisions.md (D11, D12, D13, D17)
 """
 
 from __future__ import annotations
@@ -23,12 +23,12 @@ from xgboost import XGBClassifier
 if __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ml import cache_features, features
+from ml import cache_features, features, train_final
 
 DEFAULT_MODEL_PATH = Path("shared/model.json")
-SIZE_BUDGET_BYTES = 3_000_000
-EXPECTED_VAL_F1 = 0.8315
-VAL_F1_TOLERANCE = 0.001
+SIZE_BUDGET_BYTES = 2_000_000
+HARD_CAP_BYTES = 3_000_000
+VAL_F1_TOLERANCE = 1e-4
 
 BOOLEAN_FLAG_FEATURES: frozenset[str] = frozenset(
     {
@@ -87,9 +87,10 @@ def compute_feature_groups_with_neutrals(X_train: np.ndarray) -> dict[str, dict[
 
 def build_xgb_model_dict(
     model: XGBClassifier,
-    X_train: np.ndarray,
+    X_train_orig: np.ndarray,
     cache_meta: dict[str, Any],
     val_macro_f1: float,
+    aug_meta: dict[str, Any] | None = None,
     golden_cases_count: int = 300,
 ) -> dict[str, Any]:
     """Serialize XGBClassifier via save_model(format='json') using exact float32 precision."""
@@ -138,7 +139,7 @@ def build_xgb_model_dict(
         "classes": list(cache_features.TIER_ORDER),
         "n_classes": 4,
         "feature_names": list(features.FEATURE_NAMES),
-        "feature_groups": compute_feature_groups_with_neutrals(X_train),
+        "feature_groups": compute_feature_groups_with_neutrals(X_train_orig),
         "scaler": None,
         "base_score": base_vec,
         "tree_info": tree_info,
@@ -146,6 +147,7 @@ def build_xgb_model_dict(
         "tie_break": "lowest_index",
         "training_meta": {
             "seed": 42,
+            "features_spec_version": features.FEATURE_SPEC_VERSION,
             "params": {
                 k: XGB_08_PARAMS[k]
                 for k in (
@@ -159,10 +161,13 @@ def build_xgb_model_dict(
                     "objective",
                 )
             },
+            "augmentation": aug_meta or {"strength": "0x"},
             "val_macro_f1": round(float(val_macro_f1), 6),
             "train_sha256": hashes.get("train.csv", ""),
             "val_sha256": hashes.get("val.csv", ""),
             "lexicon_sha256": hashes.get("shared/lexicon.json", ""),
+            "dict_ranks_sha256": hashes.get("shared/dict_ranks.json", ""),
+            "indic_trigrams_sha256": hashes.get("shared/indic_trigrams.json", ""),
             "features_py_sha256": hashes.get("ml/features.py", ""),
         },
         "golden_tests_ref": {
@@ -225,29 +230,65 @@ def run_export(args: argparse.Namespace) -> int:
         return 1
 
     cache = cache_features.load_feature_cache(cache_dir=args.cache_dir)
-    X_train: np.ndarray = cache["X_train"]
-    y_train: np.ndarray = cache["y_train"]
+    X_train_orig: np.ndarray = cache["X_train"]
     X_val: np.ndarray = cache["X_val"]
     y_val: np.ndarray = cache["y_val"]
 
-    model = train_xgb_08(X_train, y_train)
-    val_pred = model.predict(X_val)
-    val_f1 = float(f1_score(y_val, val_pred, labels=[0, 1, 2, 3], average="macro", zero_division=0))
-    print(f"Retrained XGB_08: val macro-F1 = {val_f1:.6f} (expected ~{EXPECTED_VAL_F1:.4f})")
+    summary_path: Path = args.summary
+    expected_val_f1: float | None = None
+    strength: str | None = args.strength
+    if summary_path.exists():
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        if strength is None:
+            strength = summary["selection_rule"]["chosen_strength"]
+        expected_val_f1 = float(summary["results"][strength]["val_all"]["macro_f1"])
+    if strength is None:
+        strength = "2x"
 
-    if abs(val_f1 - EXPECTED_VAL_F1) > VAL_F1_TOLERANCE:
+    X_train_aug, y_train_aug, aug_meta = train_final.get_augmented_train_arrays(
+        strength, cache_dir=args.cache_dir, seed=42
+    )
+    model = train_xgb_08(X_train_aug, y_train_aug)
+    val_lib_probs = model.predict_proba(X_val)
+    val_lib_pred = np.argmax(val_lib_probs, axis=1)
+    val_f1 = float(f1_score(y_val, val_lib_pred, labels=[0, 1, 2, 3], average="macro", zero_division=0))
+    print(f"Retrained XGB_08 ({strength} aug, n={len(y_train_aug)}): val macro-F1 = {val_f1:.6f}")
+
+    if expected_val_f1 is not None and abs(val_f1 - expected_val_f1) > VAL_F1_TOLERANCE:
         print(
-            f"ABORT: val macro-F1 {val_f1:.6f} differs from {EXPECTED_VAL_F1:.4f} "
+            f"ABORT: val macro-F1 {val_f1:.6f} differs from summary {expected_val_f1:.6f} "
             f"by > {VAL_F1_TOLERANCE}.",
             file=sys.stderr,
         )
         return 1
 
-    model_dict = build_xgb_model_dict(model, X_train, cache["meta"], val_f1)
+    model_dict = build_xgb_model_dict(
+        model, X_train_orig, cache["meta"], val_f1, aug_meta=aug_meta
+    )
+
+    # Full-val agreement check (pure-Python exported predictor vs live XGBoost library)
+    flips = 0
+    max_prob_diff = 0.0
+    for idx in range(len(X_val)):
+        exp_probs = predict_proba_from_exported(model_dict, X_val[idx].tolist())
+        exp_tier = int(np.argmax(exp_probs))
+        if exp_tier != int(val_lib_pred[idx]):
+            flips += 1
+        diff = max(abs(float(val_lib_probs[idx][c]) - exp_probs[c]) for c in range(4))
+        if diff > max_prob_diff:
+            max_prob_diff = diff
+    print(
+        f"Full-val exported vs library parity ({len(X_val)} rows): "
+        f"flips={flips}, max_prob_diff={max_prob_diff:.3e}"
+    )
+    if flips != 0:
+        print(f"ABORT: {flips} prediction flip(s) on val.", file=sys.stderr)
+        return 1
+
     raw_bytes = json.dumps(model_dict, separators=(",", ":")).encode("utf-8")
     if len(raw_bytes) >= SIZE_BUDGET_BYTES:
         print(
-            f"ABORT: exported model size {len(raw_bytes)} bytes >= budget {SIZE_BUDGET_BYTES}.",
+            f"ABORT: exported model size {len(raw_bytes)} bytes >= budget {SIZE_BUDGET_BYTES} (hard cap {HARD_CAP_BYTES}).",
             file=sys.stderr,
         )
         return 1
@@ -269,6 +310,8 @@ def run_export(args: argparse.Namespace) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export winning XGB_08 model to shared/model.json.")
     parser.add_argument("--cache-dir", type=Path, default=cache_features.DEFAULT_CACHE_DIR)
+    parser.add_argument("--summary", type=Path, default=train_final.DEFAULT_SUMMARY_PATH)
+    parser.add_argument("--strength", choices=["0x", "1x", "2x", "3x"], default=None)
     parser.add_argument("--out", type=Path, default=DEFAULT_MODEL_PATH)
     parser.add_argument("--force", action="store_true", help="Overwrite existing exported model.json.")
     args = parser.parse_args()

@@ -1,7 +1,9 @@
-"""Deterministic Python feature extractor matching docs/08-contracts.md Sections 2.1-2.5 and 5.3.
+"""Deterministic Python feature extractor matching docs/08-contracts.md Sections 2.1-2.5 and 5.3-5.4.
 
 Owner: Member 2
-Inputs: password string, shared/lexicon.json (70% split) | Outputs: list of 24 float32-cast Python floats
+Inputs: password string, shared/lexicon.json (70% split), shared/dict_ranks.json (cleaned),
+        shared/indic_trigrams.json
+Outputs: list of 30 float32-cast Python floats
 """
 
 from __future__ import annotations
@@ -13,7 +15,10 @@ import sys
 from typing import Any
 import numpy as np
 
+FEATURE_SPEC_VERSION: str = "1.1"
 MAX_LEN: int = 128
+DICT_RANK_SENTINEL: float = 6.0
+_FACTORIALS: tuple[int, ...] = (1, 1, 2, 6, 24, 120, 720)
 
 LEET_MAP: dict[str, str] = {
     "@": "a",
@@ -64,6 +69,12 @@ FEATURE_NAMES: list[str] = [
     "has_common_token",
     "common_coverage",
     "longest_common_token_len",
+    "dict_best_log10_rank",
+    "dict_char_coverage",
+    "est_log10_guesses",
+    "uncovered_bruteforce_bits",
+    "indic_trigram_llr",
+    "longest_alpha_run_len",
 ]
 
 FEATURE_GROUPS: dict[str, list[int]] = {
@@ -77,10 +88,18 @@ FEATURE_GROUPS: dict[str, list[int]] = {
     "Structure": [16, 17],
     "IndicLexicon": [18, 19, 20],
     "CommonTokens": [21, 22, 23],
+    "DictFrequency": [24, 25, 26, 27],
+    "IndicNameLikeness": [28, 29],
 }
 
 _DEFAULT_LEXICON_PATH: Path = Path(__file__).resolve().parent.parent / "shared" / "lexicon.json"
+_DEFAULT_DICT_RANKS_PATH: Path = Path(__file__).resolve().parent.parent / "shared" / "dict_ranks.json"
+_DEFAULT_INDIC_TRIGRAMS_PATH: Path = (
+    Path(__file__).resolve().parent.parent / "shared" / "indic_trigrams.json"
+)
 _CACHED_LEXICON: dict[str, Any] | None = None
+_CACHED_DICT_RANKS: dict[str, Any] | None = None
+_CACHED_INDIC_TRIGRAMS: dict[str, Any] | None = None
 
 
 def _is_ascii_lower(ch: str) -> bool:
@@ -187,6 +206,54 @@ def _get_cached_lexicon() -> dict[str, Any]:
     if _CACHED_LEXICON is None:
         _CACHED_LEXICON = load_lexicon()
     return _CACHED_LEXICON
+
+
+def load_dict_ranks(path: str | Path | None = None) -> dict[str, Any]:
+    """Load cleaned dictionary rank map (len >= 3 lowercase [a-z]+ -> 1-based int rank)."""
+    target = Path(path) if path is not None else _DEFAULT_DICT_RANKS_PATH
+    with target.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    raw_ranks = data.get("ranks") if isinstance(data, dict) else None
+    ranks: dict[str, int] = {}
+    max_tok = 0
+    if isinstance(raw_ranks, dict):
+        for k, v in raw_ranks.items():
+            if isinstance(k, str) and isinstance(v, (int, float)) and v >= 1:
+                tok = _to_ascii_lower(k)
+                if len(tok) >= 3 and all(_is_ascii_lower(c) for c in tok):
+                    ranks[tok] = int(v)
+                    if len(tok) > max_tok:
+                        max_tok = len(tok)
+    return {"ranks": ranks, "max_tok": max_tok}
+
+
+def _get_cached_dict_ranks() -> dict[str, Any]:
+    global _CACHED_DICT_RANKS
+    if _CACHED_DICT_RANKS is None:
+        _CACHED_DICT_RANKS = load_dict_ranks()
+    return _CACHED_DICT_RANKS
+
+
+def load_indic_trigrams(path: str | Path | None = None) -> dict[str, Any]:
+    """Load Indic trigram log-likelihood-ratio lookup table."""
+    target = Path(path) if path is not None else _DEFAULT_INDIC_TRIGRAMS_PATH
+    with target.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    raw_llr = data.get("llr") if isinstance(data, dict) else None
+    llr: dict[str, float] = {}
+    if isinstance(raw_llr, dict):
+        for k, v in raw_llr.items():
+            if isinstance(k, str) and len(k) == 3 and isinstance(v, (int, float)):
+                llr[k] = float(v)
+    default_llr = float(data.get("default_llr", 0.0)) if isinstance(data, dict) else 0.0
+    return {"llr": llr, "default_llr": default_llr}
+
+
+def _get_cached_indic_trigrams() -> dict[str, Any]:
+    global _CACHED_INDIC_TRIGRAMS
+    if _CACHED_INDIC_TRIGRAMS is None:
+        _CACHED_INDIC_TRIGRAMS = load_indic_trigrams()
+    return _CACHED_INDIC_TRIGRAMS
 
 
 def compute_shannon_entropy(raw: str) -> float:
@@ -372,13 +439,276 @@ def match_lexicon(norm: str, tokens: set[str], max_tok: int | None = None) -> tu
     return covered, longest
 
 
+def _char_pool_size(text: str) -> int:
+    has_l = False
+    has_u = False
+    has_d = False
+    has_s = False
+    for ch in text:
+        if _is_ascii_lower(ch):
+            has_l = True
+        elif _is_ascii_upper(ch):
+            has_u = True
+        elif _is_ascii_digit(ch):
+            has_d = True
+        else:
+            has_s = True
+    return (
+        (26 if has_l else 0)
+        + (26 if has_u else 0)
+        + (10 if has_d else 0)
+        + (33 if has_s else 0)
+    )
+
+
+def compute_dict_and_estimator(
+    raw: str,
+    norm: str,
+    lower_raw: str,
+    dict_ranks: dict[str, Any],
+) -> tuple[float, float, float, float]:
+    """Compute (dict_best_log10_rank, dict_char_coverage, est_log10_guesses, uncovered_bruteforce_bits)."""
+    n = len(raw)
+    if n == 0:
+        return 0.0, 0.0, 0.0, 0.0
+
+    ranks: dict[str, int] = dict_ranks.get("ranks") or {}
+    max_tok_raw = dict_ranks.get("max_tok")
+    max_tok = int(max_tok_raw) if isinstance(max_tok_raw, int) else _max_token_len(set(ranks))
+
+    pool_all = _char_pool_size(raw)
+    bf_char_log10 = math.log10(pool_all) if pool_all > 1 else math.log10(2.0)
+
+    best_log10_rank = DICT_RANK_SENTINEL
+    est_seg_log10 = 0.0
+    n_segs = 0
+    uncovered_chars: list[str] = []
+
+    i = 0
+    while i < n:
+        best_gain = 0.0
+        best_len = 0
+        best_cost = 0.0
+
+        # 1) Year (4 digits 1900..2099)
+        if i + 4 <= n and _is_year_window(raw, i):
+            cost = math.log10(200.0)
+            gain = 4.0 * bf_char_log10 - cost
+            if gain > best_gain:
+                best_gain = gain
+                best_len = 4
+                best_cost = cost
+
+        # 2) Repeat run >= 3 in raw
+        r_len = 1
+        while i + r_len < n and raw[i + r_len] == raw[i]:
+            r_len += 1
+        if r_len >= 3:
+            cost = math.log10((pool_all if pool_all > 2 else 2) * r_len)
+            gain = r_len * bf_char_log10 - cost
+            if gain > best_gain:
+                best_gain = gain
+                best_len = r_len
+                best_cost = cost
+
+        # 3) Monotonic sequence run >= 3 on lower_raw
+        if i + 3 <= n:
+            a = lower_raw[i]
+            b = lower_raw[i + 1]
+            same_t = (_is_ascii_lower(a) and _is_ascii_lower(b)) or (
+                _is_ascii_digit(a) and _is_ascii_digit(b)
+            )
+            step = ord(b) - ord(a)
+            if same_t and (step == 1 or step == -1):
+                s_len = 2
+                while i + s_len < n:
+                    pa = lower_raw[i + s_len - 1]
+                    pb = lower_raw[i + s_len]
+                    same2 = (_is_ascii_lower(pa) and _is_ascii_lower(pb)) or (
+                        _is_ascii_digit(pa) and _is_ascii_digit(pb)
+                    )
+                    if same2 and (ord(pb) - ord(pa) == step):
+                        s_len += 1
+                    else:
+                        break
+                if s_len >= 3:
+                    cost = math.log10(26.0 * s_len)
+                    gain = s_len * bf_char_log10 - cost
+                    if gain > best_gain:
+                        best_gain = gain
+                        best_len = s_len
+                        best_cost = cost
+
+        # 4) Cleaned dictionary substring match len >= 3 on norm (longest down to 3)
+        if ranks and max_tok >= 3:
+            lim = n - i
+            if max_tok < lim:
+                lim = max_tok
+            for length in range(lim, 2, -1):
+                rank = ranks.get(norm[i : i + length])
+                if rank is not None:
+                    lr = math.log10(rank)
+                    if lr < best_log10_rank:
+                        best_log10_rank = lr
+                    has_up = False
+                    has_lo = False
+                    has_lt = False
+                    for pos in range(i, i + length):
+                        ch = raw[pos]
+                        if _is_ascii_upper(ch):
+                            has_up = True
+                        elif _is_ascii_lower(ch):
+                            has_lo = True
+                        if ch in LEET_MAP:
+                            has_lt = True
+                    pen = (0.45 if (has_up and has_lo) else 0.0) + (0.6 if has_lt else 0.0)
+                    cost = lr + pen
+                    gain = length * bf_char_log10 - cost
+                    if gain > best_gain:
+                        best_gain = gain
+                        best_len = length
+                        best_cost = cost
+
+        if best_len > 0:
+            est_seg_log10 += best_cost
+            n_segs += 1
+            i += best_len
+        else:
+            uncovered_chars.append(raw[i])
+            i += 1
+
+    # Pure longest-first non-overlapping dictionary scan for coverage and remainder bits
+    f1_covered = 0
+    f1_uncov_chars: list[str] = []
+    if ranks and max_tok >= 3:
+        j = 0
+        while j < n:
+            found = 0
+            lim = n - j
+            if max_tok < lim:
+                lim = max_tok
+            for length in range(lim, 2, -1):
+                rank = ranks.get(norm[j : j + length])
+                if rank is not None:
+                    lr = math.log10(rank)
+                    if lr < best_log10_rank:
+                        best_log10_rank = lr
+                    found = length
+                    break
+            if found > 0:
+                f1_covered += found
+                j += found
+            else:
+                f1_uncov_chars.append(raw[j])
+                j += 1
+    else:
+        f1_uncov_chars = list(raw)
+
+    dict_char_coverage = f1_covered / n
+    if f1_uncov_chars:
+        pool_uncov = _char_pool_size("".join(f1_uncov_chars))
+        uncovered_bruteforce_bits = len(f1_uncov_chars) * math.log2(pool_uncov) if pool_uncov > 0 else 0.0
+    else:
+        uncovered_bruteforce_bits = 0.0
+
+    if uncovered_chars:
+        pool_u = _char_pool_size("".join(uncovered_chars))
+        est_seg_log10 += len(uncovered_chars) * math.log10(pool_u if pool_u > 2 else 2)
+        n_segs += 1
+    if n_segs > 1:
+        idx = n_segs if n_segs < 6 else 6
+        est_seg_log10 += math.log10(_FACTORIALS[idx])
+    bf_all = n * math.log10(pool_all if pool_all > 2 else 2)
+    est_log10_guesses = est_seg_log10 if est_seg_log10 < bf_all else bf_all
+
+    return best_log10_rank, dict_char_coverage, est_log10_guesses, uncovered_bruteforce_bits
+
+
+def _norm_leet_single_digits(raw: str) -> str:
+    """Lowercase and map leet chars, preserving consecutive multi-digit runs (len >= 2)."""
+    lower = _to_ascii_lower(raw)
+    out: list[str] = []
+    n = len(lower)
+    i = 0
+    while i < n:
+        ch = lower[i]
+        if _is_ascii_digit(ch):
+            j = i
+            while j < n and _is_ascii_digit(lower[j]):
+                j += 1
+            if j - i >= 2:
+                out.append(lower[i:j])
+            else:
+                out.append(LEET_MAP.get(ch, ch))
+            i = j
+        else:
+            out.append(LEET_MAP.get(ch, ch))
+            i += 1
+    return "".join(out)
+
+
+def compute_indic_name_likeness(
+    raw: str,
+    indic_trigrams: dict[str, Any],
+) -> tuple[float, int]:
+    """Compute (indic_trigram_llr, longest_alpha_run_len) on raw."""
+    if not raw:
+        return 0.0, 0
+    norm_clean = _norm_leet_single_digits(raw)
+    n = len(norm_clean)
+    best_run = ""
+    i = 0
+    while i < n:
+        if _is_ascii_lower(norm_clean[i]):
+            j = i + 1
+            while j < n and _is_ascii_lower(norm_clean[j]):
+                j += 1
+            if j - i > len(best_run):
+                best_run = norm_clean[i:j]
+            i = j
+        else:
+            i += 1
+
+    rlen = len(best_run)
+    if rlen < 2:
+        return 0.0, rlen
+
+    llr_map: dict[str, float] = indic_trigrams.get("llr") or {}
+    default_llr = float(indic_trigrams.get("default_llr", 0.0))
+    padded = f"^{best_run}$"
+    count = len(padded) - 2
+    total = 0.0
+    for idx in range(count):
+        total += llr_map.get(padded[idx : idx + 3], default_llr)
+    return total / count, rlen
+
+
 def _to_f32(value: float | int) -> float:
     return float(np.float32(value))
 
 
-def extract(pw: str, lexicon: dict[str, Any] | None = None) -> list[float]:
-    """Extract the 24 float32-cast features for password pw."""
+def extract(
+    pw: str,
+    lexicon: dict[str, Any] | None = None,
+    dict_ranks: dict[str, Any] | None = None,
+    indic_trigrams: dict[str, Any] | None = None,
+) -> list[float]:
+    """Extract the 30 float32-cast features for password pw."""
     lex = _get_cached_lexicon() if lexicon is None else lexicon
+    resolved_dict = (
+        dict_ranks
+        if dict_ranks is not None
+        else (lex.get("dict_ranks") if "dict_ranks" in lex else _get_cached_dict_ranks())
+    )
+    resolved_trig = (
+        indic_trigrams
+        if indic_trigrams is not None
+        else (
+            lex.get("indic_trigrams")
+            if "indic_trigrams" in lex
+            else _get_cached_indic_trigrams()
+        )
+    )
     indic_set = lex.get("indic", set())
     common_set = lex.get("common", set())
     indic_max = lex.get("indic_max")
@@ -391,7 +721,7 @@ def extract(pw: str, lexicon: dict[str, Any] | None = None) -> list[float]:
     raw = sanitize_and_cap(pw)
     n = len(raw)
     if n == 0:
-        return [0.0] * 24
+        return [0.0] * 30
 
     n_lower = 0
     n_upper = 0
@@ -443,6 +773,11 @@ def extract(pw: str, lexicon: dict[str, Any] | None = None) -> list[float]:
     has_common_token = 1 if longest_common_len > 0 else 0
     common_coverage = common_covered / n
 
+    dict_rank, dict_cov, est_guesses, uncov_bits = compute_dict_and_estimator(
+        raw, norm, lower_raw, resolved_dict
+    )
+    indic_llr, longest_alpha_run = compute_indic_name_likeness(raw, resolved_trig)
+
     raw_values: list[float | int] = [
         n,
         naive_entropy_bits,
@@ -468,6 +803,12 @@ def extract(pw: str, lexicon: dict[str, Any] | None = None) -> list[float]:
         has_common_token,
         common_coverage,
         longest_common_len,
+        dict_rank,
+        dict_cov,
+        est_guesses,
+        uncov_bits,
+        indic_llr,
+        longest_alpha_run,
     ]
     return [_to_f32(val) for val in raw_values]
 

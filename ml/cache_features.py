@@ -1,7 +1,8 @@
-"""Extract and cache 24 float32 features for train.csv and val.csv with SHA256 staleness checks.
+"""Extract and cache 30 float32 features for train.csv and val.csv with SHA256 staleness checks.
 
 Owner: Member 2
-Inputs: data/processed/train.csv, data/processed/val.csv, ml/features.py, shared/lexicon.json
+Inputs: data/processed/train.csv, data/processed/val.csv, ml/features.py, shared/lexicon.json,
+        shared/dict_ranks.json, shared/indic_trigrams.json
 Outputs: data/processed/cache/features_cache.npz, data/processed/cache/features_meta.json
 """
 
@@ -30,6 +31,8 @@ DEFAULT_VAL_CSV = Path("data/processed/val.csv")
 DEFAULT_CACHE_DIR = Path("data/processed/cache")
 FEATURES_PY_PATH = Path("ml/features.py")
 SHARED_LEXICON_PATH = Path("shared/lexicon.json")
+SHARED_DICT_RANKS_PATH = Path("shared/dict_ranks.json")
+SHARED_INDIC_TRIGRAMS_PATH = Path("shared/indic_trigrams.json")
 
 
 def sha256_file(path: Path) -> str:
@@ -48,17 +51,23 @@ def _current_input_hashes(
     val_csv: Path,
     features_py: Path = FEATURES_PY_PATH,
     lexicon_json: Path = SHARED_LEXICON_PATH,
+    dict_ranks_json: Path = SHARED_DICT_RANKS_PATH,
+    indic_trigrams_json: Path = SHARED_INDIC_TRIGRAMS_PATH,
 ) -> dict[str, str]:
     return {
         "train.csv": sha256_file(train_csv),
         "val.csv": sha256_file(val_csv),
         "ml/features.py": sha256_file(features_py),
         "shared/lexicon.json": sha256_file(lexicon_json),
+        "shared/dict_ranks.json": sha256_file(dict_ranks_json),
+        "shared/indic_trigrams.json": sha256_file(indic_trigrams_json),
     }
 
 
 def _extract_split(csv_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     lex = features.load_lexicon()
+    dict_ranks = features.load_dict_ranks()
+    indic_trigrams = features.load_indic_trigrams()
     feats_list: list[list[float]] = []
     tiers_list: list[int] = []
     sources_list: list[str] = []
@@ -69,7 +78,14 @@ def _extract_split(csv_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             pw = row["password"]
             tier = row["tier"]
             source = row.get("source") or ""
-            feats_list.append(features.extract(pw, lexicon=lex))
+            feats_list.append(
+                features.extract(
+                    pw,
+                    lexicon=lex,
+                    dict_ranks=dict_ranks,
+                    indic_trigrams=indic_trigrams,
+                )
+            )
             tiers_list.append(TIER_TO_ID[tier])
             sources_list.append(source)
 

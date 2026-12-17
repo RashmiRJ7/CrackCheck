@@ -25,9 +25,19 @@ function main() {
     process.exit(2);
   }
 
+  const rootDir = path.resolve(__dirname, "..");
   const rawText = fs.readFileSync(path.resolve(fixturePath), "utf8");
   const fixture = JSON.parse(rawText);
   const lexicon = CrackFeatures.prepareLexicon(fixture.lexicon || {});
+
+  const dictSource =
+    fixture.dict_ranks ||
+    JSON.parse(fs.readFileSync(path.join(rootDir, "shared", "dict_ranks.json"), "utf8"));
+  const trigSource =
+    fixture.indic_trigrams ||
+    JSON.parse(fs.readFileSync(path.join(rootDir, "shared", "indic_trigrams.json"), "utf8"));
+  const dictRanks = CrackFeatures.prepareDictRanks(dictSource);
+  const indicTrigrams = CrackFeatures.prepareIndicTrigrams(trigSource);
   const cases = Array.isArray(fixture.cases) ? fixture.cases : [];
 
   let passedCases = 0;
@@ -38,7 +48,7 @@ function main() {
   for (let idx = 0; idx < cases.length; idx++) {
     const item = cases[idx];
     const expected = item.features;
-    const got = CrackFeatures.extract(item.password, lexicon);
+    const got = CrackFeatures.extract(item.password, lexicon, dictRanks, indicTrigrams);
 
     if (!Array.isArray(got) || got.length !== CrackFeatures.FEATURE_NAMES.length || got.length !== expected.length) {
       mismatches.push({

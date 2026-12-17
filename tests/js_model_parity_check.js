@@ -21,6 +21,8 @@ function float32Bits(val) {
 function main() {
   const rootDir = path.resolve(__dirname, "..");
   const lexData = JSON.parse(fs.readFileSync(path.join(rootDir, "shared", "lexicon.json"), "utf8"));
+  const dictData = JSON.parse(fs.readFileSync(path.join(rootDir, "shared", "dict_ranks.json"), "utf8"));
+  const trigData = JSON.parse(fs.readFileSync(path.join(rootDir, "shared", "indic_trigrams.json"), "utf8"));
   const modelData = JSON.parse(fs.readFileSync(path.join(rootDir, "shared", "model.json"), "utf8"));
   const goldenData = JSON.parse(
     fs.readFileSync(path.join(rootDir, "shared", "golden_tests.json"), "utf8")
@@ -28,6 +30,8 @@ function main() {
 
   const tol = typeof goldenData.tolerance === "number" ? goldenData.tolerance : 1e-6;
   const lexicon = CrackFeatures.prepareLexicon(lexData);
+  const dictRanks = CrackFeatures.prepareDictRanks(dictData);
+  const indicTrigrams = CrackFeatures.prepareIndicTrigrams(trigData);
   const model = CrackModel.prepareModel(modelData);
   const cases = Array.isArray(goldenData.cases) ? goldenData.cases : [];
 
@@ -41,7 +45,7 @@ function main() {
 
   for (let i = 0; i < cases.length; i++) {
     const item = cases[i];
-    const gotFeats = CrackFeatures.extract(item.password, lexicon);
+    const gotFeats = CrackFeatures.extract(item.password, lexicon, dictRanks, indicTrigrams);
     const expFeats = item.features;
 
     let caseOk = true;
@@ -91,7 +95,7 @@ function main() {
 
   console.log(
     `JS Model Parity: ${passed}/${cases.length} cases passed | ` +
-      `feat_bit_equal=${featBitEqual}/${cases.length * 24} | ` +
+      `feat_bit_equal=${featBitEqual}/${cases.length * CrackFeatures.FEATURE_NAMES.length} | ` +
       `max_prob_diff=${maxProbDiff.toExponential(3)} | ` +
       `feat_mismatches=${featMismatches} | prob_mismatches=${probMismatches} | tier_mismatches=${tierMismatches}`
   );

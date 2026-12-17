@@ -187,6 +187,36 @@ def test_frozen_test_columns_uniqueness_and_freq_weak_all_weak() -> None:
         )
 
 
+V2_TEST_CSVS: tuple[str, ...] = ("test_general_v2.csv", "test_indic_heldout_v2.csv", "test_indic_heldout_v3.csv")
+V2_SPLIT_KEYS: tuple[str, ...] = ("test_general_v2", "test_indic_heldout_v2", "test_indic_heldout_v3")
+
+
+@pytest.mark.parametrize("filename", V2_TEST_CSVS)
+def test_v2_frozen_test_file_sha256_matches_manifest(filename: str) -> None:
+    """Phase 0: Frozen v2 test CSVs must exist and match their SHA256 in data/test_manifest.json."""
+    manifest = load_manifest()
+    expected = manifest["sha256_hashes"].get(filename)
+    assert expected, f"Manifest missing sha256_hashes entry for {filename}."
+    check_file_sha256(PROCESSED_DIR / filename, expected)
+
+
+@pytest.mark.parametrize("split_key", V2_SPLIT_KEYS)
+def test_v2_frozen_test_counts_and_tiers_match_manifest(split_key: str) -> None:
+    """Phase 0: Row counts, tier distributions, columns & uniqueness of v2 test files match manifest."""
+    manifest = load_manifest()
+    csv_path = PROCESSED_DIR / f"{split_key}.csv"
+    assert manifest["counts"].get(split_key) is not None, f"Manifest missing count for {split_key}."
+    assert isinstance(manifest["tier_distribution"].get(split_key), dict), (
+        f"Manifest missing tier_distribution for {split_key}."
+    )
+    check_csv_counts_and_tiers(
+        csv_path,
+        int(manifest["counts"][split_key]),
+        manifest["tier_distribution"][split_key],
+    )
+    check_test_csv_validity(csv_path, require_all_weak=False)
+
+
 # ---------------------------------------------------------------------------
 # Negative test (tmp_path copy only — prove hash mismatch fails)
 # ---------------------------------------------------------------------------

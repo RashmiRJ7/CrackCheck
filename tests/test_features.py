@@ -93,20 +93,20 @@ def _ref_longest_keyboard_walk(raw: str) -> float:
 
 
 def test_structure_and_invariants(tmp_path: Path) -> None:
-    assert len(features.FEATURE_NAMES) == 24
-    assert len(set(features.FEATURE_NAMES)) == 24
-    assert len(features.FEATURE_GROUPS) == 10
+    assert len(features.FEATURE_NAMES) == 30
+    assert len(set(features.FEATURE_NAMES)) == 30
+    assert len(features.FEATURE_GROUPS) == 12
 
     covered: list[int] = []
     for group_name, indices in features.FEATURE_GROUPS.items():
         assert len(indices) >= 1, group_name
         assert indices == list(range(indices[0], indices[-1] + 1)), f"{group_name} not contiguous"
         covered.extend(indices)
-    assert covered == list(range(24))
+    assert covered == list(range(30))
 
     vec1 = _extract("Belagavi@2005")
     vec2 = _extract("Belagavi@2005")
-    assert len(vec1) == 24
+    assert len(vec1) == 30
     assert vec1 == vec2
     for val in vec1:
         assert isinstance(val, float)
@@ -155,7 +155,7 @@ def test_structure_and_invariants(tmp_path: Path) -> None:
 
 
 def test_edge_inputs() -> None:
-    assert _extract("") == [0.0] * 24
+    assert _extract("") == [0.0] * 30
 
     single = _extract("a")
     assert single[IDX["length"]] == 1.0
@@ -412,3 +412,45 @@ def test_differential_against_bruteforce_reference() -> None:
         assert vec[IDX["longest_sequence_run"]] == _ref_longest_sequence_run(pw), pw
         assert vec[IDX["longest_keyboard_walk"]] == _ref_longest_keyboard_walk(pw), pw
         assert vec[IDX["max_repeat_run"]] == _ref_max_repeat_run(pw), pw
+
+
+def test_dict_frequency_and_name_likeness_hand_checked() -> None:
+    """Hand-checked tests for features 24..29 (DictFrequency & IndicNameLikeness)."""
+    custom_dict = {"ranks": {"password": 1, "pass": 50, "sun": 120}, "max_tok": 8}
+    custom_trig = {
+        "llr": {"^be": 1.25, "bel": 0.75, "ela": -0.25, "la$": 0.50},
+        "default_llr": 0.0,
+    }
+
+    # Unmatched password: sentinel rank = 6.0, cov = 0, uncov bits = naive_entropy_bits
+    v_none = features.extract("xq7!", lexicon=FIXTURE_LEXICON, dict_ranks=custom_dict, indic_trigrams=custom_trig)
+    assert v_none[IDX["dict_best_log10_rank"]] == 6.0
+    assert v_none[IDX["dict_char_coverage"]] == 0.0
+    assert v_none[IDX["uncovered_bruteforce_bits"]] == v_none[IDX["naive_entropy_bits"]]
+    assert v_none[IDX["est_log10_guesses"]] == pytest.approx(float(np.float32(4.0 * math.log10(69))), abs=1e-6)
+
+    # Full match rank 1 ("password"): log10(1) == 0.0, cov = 1.0, uncov = 0.0, est = 0.0
+    v_pw = features.extract("password", lexicon=FIXTURE_LEXICON, dict_ranks=custom_dict, indic_trigrams=custom_trig)
+    assert v_pw[IDX["dict_best_log10_rank"]] == 0.0
+    assert v_pw[IDX["dict_char_coverage"]] == 1.0
+    assert v_pw[IDX["uncovered_bruteforce_bits"]] == 0.0
+    assert v_pw[IDX["est_log10_guesses"]] == 0.0
+
+    # Mixed case + leet suffix ("P4ssword!9"): norm matches "password", pen = 0.45 + 0.6 = 1.05, uncov "!9" -> 2 * log2(43)
+    v_leet = features.extract("P4ssword!9", lexicon=FIXTURE_LEXICON, dict_ranks=custom_dict, indic_trigrams=custom_trig)
+    assert v_leet[IDX["dict_best_log10_rank"]] == 0.0
+    assert v_leet[IDX["dict_char_coverage"]] == pytest.approx(float(np.float32(8.0 / 10.0)), abs=1e-6)
+    assert v_leet[IDX["uncovered_bruteforce_bits"]] == pytest.approx(float(np.float32(2.0 * math.log2(43))), abs=1e-6)
+
+    # Multi-digit preservation vs single-digit leet in IndicNameLikeness
+    v_tr = features.extract("b3la1990", lexicon=FIXTURE_LEXICON, dict_ranks=custom_dict, indic_trigrams=custom_trig)
+    # _norm_leet_single_digits("b3la1990") -> "bela1990", longest alpha run = "bela" (len 4)
+    # ^bela$ -> ["^be", "bel", "ela", "la$"] -> mean = (1.25 + 0.75 - 0.25 + 0.50) / 4 = 0.5625
+    assert v_tr[IDX["longest_alpha_run_len"]] == 4.0
+    assert v_tr[IDX["indic_trigram_llr"]] == pytest.approx(0.5625, abs=1e-6)
+
+    # Tie-break: equal-length alpha runs keep leftmost
+    v_tie = features.extract("bela-xxxx", lexicon=FIXTURE_LEXICON, dict_ranks=custom_dict, indic_trigrams=custom_trig)
+    assert v_tie[IDX["longest_alpha_run_len"]] == 4.0
+    assert v_tie[IDX["indic_trigram_llr"]] == pytest.approx(0.5625, abs=1e-6)
+

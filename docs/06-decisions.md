@@ -122,3 +122,16 @@ This table reconciles earlier Phase 1 presentation slides with the frozen Phase 
 | **On-Device Explainability** | SHAP computed on the user's device | **SHAP runs offline in Python only (`ml/explain.py`)**; extension uses **deterministic rule hits + lightweight feature-group ablation** ("approximate influence") | Full TreeSHAP in browser JS adds heavy dependencies and latency; grouped ablation + exact rules give fast, honest explanations. |
 | **Breach Lookup** | Have I Been Pwned (HIBP) integration | **Removed completely** | Preserves strict zero-network-call privacy guarantee and offline demo reliability. |
 | **Schedule** | Phase 1 six-week timeline | **3-day execution roadmap** (`Day 0`–`Day 3`, see [04-roadmap.md](04-roadmap.md)) | Phase 2 build window is ~3 days; tasks, gates, and cut-lines are scoped strictly to fit 3 days. |
+
+---
+
+## Amendments
+
+### Amendment to D13 (Phase 3 — Cleaned Static Wordlists vs Forbidden `zxcvbn` Outputs)
+- **Change:** `zxcvbn` **scoring outputs** (`score`, `guesses`, `feedback`) remain **strictly prohibited** as ML input features. However, `zxcvbn`'s static word frequency lists restricted to `[a-z]{3,}` and stripped of **100% of 30% held-out Indic tokens (`len >= 4`) by both exact and substring matching (lowercase and after `normalise_leet`: variant `A'-substr`, 807 entries removed, 81,118 kept, 0 held-out matches)** are permitted via `shared/dict_ranks.json`, alongside train-derived `shared/indic_trigrams.json`.
+- **Rationale:** `M0` with the 24-feature spec hit a `0.8315` validation macro-F1 ceiling because 74.6% of its errors involved common English/name/password tokens missing from the 2,175-word `common_tokens` set. Stripping all held-out Indic tokens by exact and substring matching preserves a clean held-out Indic evaluation while unlocking rank and coverage signals in `DictFrequency`.
+- **Required Circularity Disclosure:** *"While the ML model never consumes `zxcvbn` outputs (`score`, `guesses`, or `feedback`), its 4 dictionary-rank and segmentation features (`DictFrequency`) use a cleaned `[a-z]{3,}` rank lookup built from `zxcvbn`'s static frequency lists after removing every entry equal to or containing any held-out Indic token (`A'-substr`, 0 held-out tokens); gains on general non-Indic passwords therefore partially reflect shared dictionary coverage with the labelling oracle, whereas held-out Indic evaluation remains strictly disjoint."*
+
+### Amendment to D17 (Phase 3 — 30-Feature Contract & Cleaned Feature Artifacts)
+- **Change:** Expand the canonical feature vector from `24` features (`10` groups) to `30` features (`12` groups), adding `DictFrequency` (`dict_best_log10_rank`, `dict_char_coverage`, `est_log10_guesses`, `uncovered_bruteforce_bits`) and `IndicNameLikeness` (`indic_trigram_llr`, `longest_alpha_run_len`), backed by `shared/dict_ranks.json` (`505.9 KB` gz) and `shared/indic_trigrams.json` (`19.4 KB` gz). Model family (`XGB_08`), D11 complexity caps (`max_depth <= 12`, `n_estimators <= 60`), JSON-only export, and all non-feature scope boundaries remain frozen.
+- **Consequences:** Feature cache, `ml/export_model.py`, `shared/model.json`, `shared/golden_tests.json`, and Python/JS parity suites expand to `30` features and `12` groups while retaining strict `Math.fround()` IEEE-754 float32 parity.

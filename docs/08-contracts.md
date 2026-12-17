@@ -38,7 +38,7 @@ Given a password string `pw`, the estimator returns:
 
 ## 2. Feature Specification (`ml/features.py` & `extension/lib/features.js`)
 
-> **Status: AGREED v0 – freeze at Day 1 evening gate; final feature-change window Day 2 noon.**
+> **Status: AGREED v1.1 (Phase 3) – extended from 24 to 30 features across 12 groups.**
 
 ### 2.1 Global Parity & Input Rules (D12)
 - **Input Domain:** Printable ASCII `0x20`–`0x7E`.
@@ -46,7 +46,7 @@ Given a password string `pw`, the estimator returns:
   1. **SANITIZE:** Split the string into code points (Python: iterate `str`; JS: `Array.from(pw)`). Replace every code point outside `0x20`–`0x7E` (non-ASCII, emoji, control chars, tab, newline, DEL) with `"?"`. One code point becomes exactly one `"?"`.
   2. **CAP:** Truncate to the first `128` code points. This is done **AFTER** sanitizing. The result is `raw`. Case is preserved; `n = len(raw)`.
   3. **NORMALISE:** `norm = lowercase(raw)`, then apply the leet map char by char. This is length-preserving (`len(norm) == len(raw)`). Lowercase **only after** sanitizing (Unicode lowercasing differs between Python and JS).
-- **Empty String & Guarded Division:** Empty string `""` produces `0` (`0.0`) for all 24 features (never `NaN` or `Infinity`). Every division is guarded: if the denominator is `0`, the result is `0`.
+- **Empty String & Guarded Division:** Empty string `""` produces `0` (`0.0`) for all 30 features (never `NaN` or `Infinity`). Every division is guarded: if the denominator is `0`, the result is `0`.
 - **ASCII Range Checks Only:** Use explicit ASCII code-point range checks (`0x61`–`0x7A` for `[a-z]`, `0x41`–`0x5A` for `[A-Z]`, `0x30`–`0x39` for `[0-9]`). **NEVER** use `isalpha`/`isdigit`/`\w`/`\d` (which are Unicode-aware). `letter = [A-Za-z]`, `digit = [0-9]`, `symbol = any other sanitized char`, including space (`0x20`) and `"?"`.
 - **Logarithm:** Use base-2 `log2` (`math.log2` / `Math.log2`), never `Math.log(x) / Math.log(2)`.
 - **Precision (`float32` Parity):** All features are computed in `float64`, then cast to `float32` (Python: `numpy.float32`; JS: `Math.fround()` on **EVERY** feature). Ints and bools are emitted as `0.0`/`1.0` `float32` values in the final vector.
@@ -56,8 +56,8 @@ Given a password string `pw`, the estimator returns:
 - **Leetspeak Map (single normaliser; Member 3's `shared/rules.json` MUST use the identical map):**
   - `@ -> a`, `4 -> a`, `0 -> o`, `1 -> i`, `3 -> e`, `$ -> s`, `5 -> s`, `7 -> t`
   - **Note:** `1 -> i` is **FINAL** (confirmed on `train.csv` real rows: `1 -> i` beat `1 -> l` 31–4 on flanked leetspeak and 20–6 on `shared/lexicon.json`). Not applied: `!`, `2`, `8`, `9` (deliberate).
-- **Lexicon Source:** Only `shared/lexicon.json` (70% split). Never read `data/lexicon_full.json`.
-- **Anti-Leakage Rule (D13):** `zxcvbn` outputs are never used as ML features.
+- **Lexicon & Auxiliary Sources:** `IndicLexicon` and `CommonTokens` read only `shared/lexicon.json` (70% split). `DictFrequency` reads `shared/dict_ranks.json` (`A'-substr`, zero held-out substrings). `IndicNameLikeness` reads `shared/indic_trigrams.json` (fit from `shared/lexicon.json` + `train.csv`). Never read `data/lexicon_full.json` in inference/feature code.
+- **Anti-Leakage Rule (D13 Amended):** `zxcvbn` scoring outputs (`score`, `guesses`, `feedback`) are never used as ML features; `est_log10_guesses` implements our own deterministic greedy segmenter over `shared/dict_ranks.json`.
 
 ### 2.2 Lexicon Matching Algorithm (Shared by `IndicLexicon` and `CommonTokens`)
 
@@ -77,7 +77,51 @@ while i < n:
 - **Independent Runs:** Run once per lexicon: `INDIC` set = union of all lists under `categories`; `COMMON` set = `common_tokens`. A word may fire both; that is fine.
 - **Coverage:** `coverage = covered / n` (`0` if `n == 0`).
 
-### 2.3 Feature Table (24 Features, 10 Groups)
+### 2.2a Dictionary Frequency, Greedy Guess Estimator & Indic Name-Likeness (Features 25–30)
+
+- **Greedy Segmentation (`est_log10_guesses`) & Rank/Remainder (`dict_best_log10_rank`, `dict_char_coverage`, `uncovered_bruteforce_bits`):**
+  ```text
+  ranks = cleaned map [a-z]{3,} -> rank >= 1 (from shared/dict_ranks.json)
+  pool_all = 26*(has_lower) + 26*(has_upper) + 10*(has_digit) + 33*(has_symbol)   # on raw
+  bf_char = log10(max(2, pool_all))
+  best_rank_log10 = 6.0   # DICT_RANK_SENTINEL if no >=3 dictionary substring matches
+
+  # Pass 1: greedy left-to-right segmentation minimizing log10 guesses
+  i = 0; est_seg = 0.0; n_segs = 0; uncovered_raw = []
+  while i < n:
+      best_gain = 0.0; best_len = 0; best_cost = 0.0   # strict '>' tie-break; candidate order:
+      1) Year raw[i:i+4] in 1900..2099:
+         cost = log10(200.0); gain = 4 * bf_char - cost
+      2) Repeat run r_len >= 3 identical chars in raw:
+         cost = log10(max(2, pool_all) * r_len); gain = r_len * bf_char - cost
+      3) Monotonic ASCII letter/digit sequence s_len >= 3 in lower(raw) (step +1 or -1):
+         cost = log10(26.0 * s_len); gain = s_len * bf_char - cost
+      4) Dictionary substrings in ranks matching norm[i:i+L] for L = min(n-i, maxTok) down to 3:
+         lr = log10(rank); best_rank_log10 = min(best_rank_log10, lr)
+         pen = (0.45 if raw[i:i+L] mixes [A-Z] and [a-z] else 0.0) + (0.6 if any ch in raw[i:i+L] is in LEET_MAP else 0.0)
+         cost = lr + pen; gain = L * bf_char - cost
+      if best_len > 0: est_seg += best_cost; n_segs += 1; i += best_len
+      else: uncovered_raw.append(raw[i]); i += 1
+  if uncovered_raw:
+      est_seg += len(uncovered_raw) * log10(max(2, pool(uncovered_raw))); n_segs += 1
+  if n_segs > 1:
+      est_seg += log10(factorial(min(n_segs, 6)))
+  est_log10_guesses = min(est_seg, n * log10(max(2, pool_all)))
+
+  # Pass 2: pure longest-first non-overlapping dictionary scan for coverage & remainder bits
+  j = 0; covered = 0; f1_uncov = []
+  while j < n:
+      longest L in min(n-j, maxTok)..3 with norm[j:j+L] in ranks (updates best_rank_log10 too)
+      if found L: covered += L; j += L else: f1_uncov.append(raw[j]); j += 1
+  dict_char_coverage = covered / n
+  uncovered_bruteforce_bits = len(f1_uncov) * log2(pool(f1_uncov))   # 0.0 if f1_uncov empty
+  ```
+- **Indic Trigram Name-Likeness (`indic_trigram_llr`, `longest_alpha_run_len`):**
+  1. Lowercase `raw` and apply `LEET_MAP`, keeping consecutive `[0-9]` runs of length `>= 2` unchanged (`_norm_leet_single_digits`, preserving years/digit suffixes like `"1990"`).
+  2. Scan left-to-right for maximal `[a-z]+` runs; keep `best_run` where strictly `len(run) > len(best_run)` (leftmost wins ties).
+  3. `longest_alpha_run_len = len(best_run)` (`0` if none). If `len(best_run) < 2`, `indic_trigram_llr = 0.0`; else compute mean of `llr[tri]` (`default_llr = 0.0`) over all trigrams of `"^" + best_run + "$"`.
+
+### 2.3 Feature Table (30 Features, 12 Groups)
 
 | # | Feature | Definition / Formula | Group | Type | Edge Cases |
 | :-: | :--- | :--- | :--- | :--- | :--- |
@@ -105,6 +149,12 @@ while i < n:
 | 22 | `has_common_token` | `1` if `longest_common_token_len > 0`, else `0` | `CommonTokens` | `bool` | Empty string or empty `COMMON` set -> `0`. |
 | 23 | `common_coverage` | `covered / n` from Section 2.2 using `COMMON` set (`common_tokens`) | `CommonTokens` | `float32` | `n == 0` -> `0.0`; non-overlapping longest-first substring sum divided by `n`. |
 | 24 | `longest_common_token_len` | `longest` from Section 2.2 using `COMMON` set | `CommonTokens` | `int` | Empty string or no match >= 4 -> `0`. |
+| 25 | `dict_best_log10_rank` | Minimum `log10(rank)` over all dictionary substrings (`len >= 3`) on `norm` | `DictFrequency` | `float32` | Empty -> `0.0`; no match -> `6.0` (`DICT_RANK_SENTINEL`). |
+| 26 | `dict_char_coverage` | `covered / n` from Section 2.2a longest-first non-overlapping scan (`len >= 3`) | `DictFrequency` | `float32` | Empty -> `0.0`; range `[0.0, 1.0]`. |
+| 27 | `est_log10_guesses` | Greedy segmenter estimate in `log10` guesses (Section 2.2a) | `DictFrequency` | `float32` | Empty -> `0.0`; capped at `n * log10(max(2, pool_all))`. |
+| 28 | `uncovered_bruteforce_bits` | `len(uncovered) * log2(pool(uncovered))` outside Pass 2 dictionary cover | `DictFrequency` | `float32` | Empty or fully covered -> `0.0`. |
+| 29 | `indic_trigram_llr` | Mean character-trigram LLR (`shared/indic_trigrams.json`) on `^best_run$` | `IndicNameLikeness` | `float32` | `len(best_run) < 2` -> `0.0`; unseen trigrams default `0.0`. |
+| 30 | `longest_alpha_run_len` | Length of leftmost longest `[a-z]+` run after single-digit leet normalisation | `IndicNameLikeness` | `int` | Empty or no `[a-z]` char -> `0`. |
 
 ### 2.4 Canonical `FEATURE_NAMES` Order
 
@@ -133,7 +183,13 @@ while i < n:
   "longest_indic_token_len",
   "has_common_token",
   "common_coverage",
-  "longest_common_token_len"
+  "longest_common_token_len",
+  "dict_best_log10_rank",
+  "dict_char_coverage",
+  "est_log10_guesses",
+  "uncovered_bruteforce_bits",
+  "indic_trigram_llr",
+  "longest_alpha_run_len"
 ]
 ```
 
@@ -153,6 +209,8 @@ while i < n:
 | `Structure` | `[16, 17]` | `word_plus_suffix`, `capitalised_first_only` |
 | `IndicLexicon` | `[18, 19, 20]` | `has_indic_token`, `indic_coverage`, `longest_indic_token_len` |
 | `CommonTokens` | `[21, 22, 23]` | `has_common_token`, `common_coverage`, `longest_common_token_len` |
+| `DictFrequency` | `[24, 25, 26, 27]` | `dict_best_log10_rank`, `dict_char_coverage`, `est_log10_guesses`, `uncovered_bruteforce_bits` |
+| `IndicNameLikeness` | `[28, 29]` | `indic_trigram_llr`, `longest_alpha_run_len` |
 
 ### 2.6 Worked Examples (Features 1–18, `float32` Output)
 
@@ -187,7 +245,7 @@ while i < n:
 
 ## 3. `shared/model.json` Schema
 
-> **Status: FROZEN (Day 2 Noon Winner = XGBoost `XGB_08`)** — Exported from `model.save_model(format="json")` with exact `float32` values (9 significant digits). Size must be `< 3,000,000` bytes (`max_depth <= 12`, `n_estimators <= 60`). *6-decimal rounding is NOT used for XGBoost because it caused 16 validation prediction flips (`max |Δprob| = 0.5497`), whereas exact `float32` (9 sig figs) from `save_model(format="json")` achieves 0/18,049 flips.*
+> **Status: FROZEN (Phase 3 = XGBoost `XGB_08` + 30 features + Token-Dropout Augmentation)** — Exported from `model.save_model(format="json")` with exact `float32` values (9 significant digits). Hard contract cap is `< 3,000,000` bytes (with a `< 2,000,000` bytes working margin; D11 caps `max_depth <= 12`, `n_estimators <= 60` unchanged). *6-decimal rounding is NOT used for XGBoost because it caused 16 validation prediction flips (`max |Δprob| = 0.5497`), whereas exact `float32` (9 sig figs) achieves 0 val flips.*
 
 ### Top-Level Fields
 | Key | Type | Description |
@@ -197,26 +255,26 @@ while i < n:
 | `split_operator` | `string` | `"<"` (`if float32(fv[feat]) < float32(thresh) then left else right`, D12) |
 | `classes` | `string[]` | `["Weak", "Moderate", "Strong", "Very Strong"]` (`0..3`) |
 | `n_classes` | `integer` | `4` |
-| `feature_names` | `string[]` | Canonical 24-name list matching Section 2.4 |
-| `feature_groups` | `object` | Map of all 10 group names -> `{ "indices": int[], "neutral": float[] }` (`float32` training medians on `train.csv`, `0.0` for boolean flags, used for on-device ablation in `extension/lib/analyze.js`) |
+| `feature_names` | `string[]` | Canonical 30-name list matching Section 2.4 |
+| `feature_groups` | `object` | Map of all 12 group names -> `{ "indices": int[], "neutral": float[] }` (`float32` training medians on `train.csv`, `0.0` for boolean flags, used for on-device ablation in `extension/lib/analyze.js`) |
 | `scaler` | `null` | `null` (no scaling required for XGBoost) |
 | `base_score` | `float[4]` | Per-class prior log-odds vector from `learner.learner_model_param.base_score` (`boost_from_average="1"`), stored as exact `float32` (9 sig figs) |
 | `tree_info` | `int[]` | Class index (`0..3`) that each tree in `trees` contributes to (read directly from `learner.gradient_booster.model.tree_info`, length `n_estimators * 4 = 240`) |
 | `trees` | `Array<XgbTree>` | `240` flattened numerical trees (`split_type == 0`, `default_left == 0` -> missing values go `right`; features guarantee zero `NaN`/`Inf`) |
 | `tie_break` | `string` | `"lowest_index"` (first `argmax` index wins on exact tie, matching `np.argmax`) |
-| `training_meta` | `object` | `{ "seed": 42, "params": object, "val_macro_f1": float, "train_sha256": string, "val_sha256": string, "lexicon_sha256": string, "features_py_sha256": string }` |
+| `training_meta` | `object` | `{ "seed": 42, "params": object, "augmentation": object, "val_macro_f1": float, "train_sha256": string, "val_sha256": string, "lexicon_sha256": string, "dict_ranks_sha256": string, "indic_trigrams_sha256": string, "features_py_sha256": string }` |
 | `golden_tests_ref` | `object` | `{ "path": "shared/golden_tests.json", "tolerance": 1e-6, "n_cases": int }` |
 
 ### `XgbTree` Node Arrays & Inference Rule
 Each entry in `trees` has parallel node arrays of length `n_nodes`:
 - `left`: `int[]` (`-1` on leaves; child index when `fv[feat[nid]] < thresh[nid]`)
 - `right`: `int[]` (`-1` on leaves; child index when `fv[feat[nid]] >= thresh[nid]` or missing)
-- `feat`: `int[]` (`0..23` feature index on internal nodes, `-1` on leaves)
+- `feat`: `int[]` (`0..29` feature index on internal nodes, `-1` on leaves)
 - `thresh`: `number[]` (split threshold stored as exact `float32` at 9 sig figs; `0` on leaves)
 - `leaf`: `number[]` (leaf margin value stored as exact `float32` at 9 sig figs; `0.0` on internal nodes)
 
 **Inference (Python & JS):**
-1. Compute `fv[0..23]` as `float32` (`Math.fround()` per feature in JS).
+1. Compute `fv[0..29]` as `float32` (`Math.fround()` per feature in JS).
 2. Initialize `margins = [...base_score]`.
 3. For `t = 0 .. trees.length - 1`: start at `nid = 0`; while `left[nid] !== -1`, compare `fv[feat[nid]] < Math.fround(thresh[nid])` (in JS) / `np.float32` (in Python) to branch `left[nid]` else `right[nid]`; add `leaf[nid]` to `margins[tree_info[t]]`.
 4. Numerically stable softmax: `mMax = max(margins)`; `exps[c] = exp(margins[c] - mMax)`; `probs[c] = exps[c] / sum(exps)`.
@@ -299,6 +357,16 @@ Planned fields per rule object (to confirm in Day 1 alignment):
 - **Leakage test requirement:** `tests/test_no_leakage.py` must also scan `common_tokens` for any held-out token.
 - **Loader rule (both Python and JS):** Lowercase every token, drop any token shorter than `4`, and store as a `Set`.
 - **Pre-Dataset v1 placeholder:** Until Member 1 delivers Dataset v1, a small placeholder `common_tokens` list is acceptable for unit tests; mark it clearly as a placeholder (e.g., via `"_status"` or metadata note).
+
+### 5.4 `shared/dict_ranks.json` (`A'-substr` Cleaned Dictionary)
+- **Builder:** `ml/build_feature_data.py` (`build_dict_ranks_payload`). Compact JSON (`1,289,794` bytes raw, `518,004` bytes gzipped).
+- **Contents:** `{ schema_version, variant: "A_prime_substr", rank_definition, leet_handling, source_description, entry_count: 81118, entries_removed: 807, source_hashes, held_out_check, ranks: { token: int_rank } }`.
+- **0-Held-Out Guarantee:** Derived from `zxcvbn` static word lists filtered to lowercase `[a-z]{3,}` (min 1-based rank across lists), minus **every** entry whose lowercase or `normalise_leet` form equals OR contains any 30% held-out Indic token of length `>= 4` (`0` exact hits, `0` substring hits, enforced by `tests/test_no_leakage.py`).
+
+### 5.5 `shared/indic_trigrams.json` (Indic Name-Likeness Trigram LLR)
+- **Builder:** `ml/build_feature_data.py` (`build_indic_trigrams_payload`). Compact JSON (`87,922` bytes raw, `19,846` bytes gzipped).
+- **Contents:** `{ schema_version, source_description, entry_counts: { indic_tokens: 608, background_tokens: 5041, trigrams: 4958 }, source_hashes, held_out_check, default_llr: 0.0, llr: { trigram: float32 } }`.
+- **0-Held-Out Guarantee:** Fitted on the 70% seen Indic lexicon (`shared/lexicon.json`) vs `train.csv` real-leak `[a-z]{4,}` words (`DF >= 2`) using count-proportional symmetric smoothing (`eps = 0.05`, `V = 28^3`, unseen default `0.0`). Training-time masked-fold out-of-fold trigram tables are kept strictly offline inside `ml/train_final.py` and never shipped.
 
 ---
 

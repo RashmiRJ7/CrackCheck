@@ -9,6 +9,7 @@ Docs: docs/07-data-and-evaluation.md (Section 3), docs/06-decisions.md (D2, D3, 
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,8 @@ from ml import build_dataset, features
 
 FULL_LEXICON_PATH = Path("data/lexicon_full.json")
 SHARED_LEXICON_PATH = Path("shared/lexicon.json")
+SHARED_DICT_RANKS_PATH = Path("shared/dict_ranks.json")
+SHARED_INDIC_TRIGRAMS_PATH = Path("shared/indic_trigrams.json")
 RULES_PATH = Path("shared/rules.json")
 PROCESSED_DIR = Path("data/processed")
 EXT_SYNCED_LEXICON_PATH = Path("extension/data/lexicon.json")
@@ -236,6 +239,25 @@ def test_all_six_splits_pairwise_disjoint() -> None:
     check_splits_pairwise_disjoint(paths)
 
 
+def test_v2_frozen_sets_disjoint_and_heldout_purity() -> None:
+    """Phase 0 & 4: v2/v3 test sets are disjoint from all existing CSVs and heldout files have >=1 held-out token/row."""
+    v2_files = ("test_general_v2.csv", "test_indic_heldout_v2.csv", "test_indic_heldout_v3.csv")
+    for name in v2_files:
+        p = PROCESSED_DIR / name
+        assert p.exists(), f"Missing required frozen v2/v3 test file: {p}"
+    held_out, min_len, max_len = load_held_out_tokens()
+    for ho_name in ("test_indic_heldout_v2.csv", "test_indic_heldout_v3.csv"):
+        check_csv_every_row_has_held_out(
+            PROCESSED_DIR / ho_name, held_out, min_len, max_len
+        )
+    paths = [
+        PROCESSED_DIR / name
+        for name in (ALL_SIX_CSVS + v2_files)
+        if (PROCESSED_DIR / name).exists()
+    ]
+    check_splits_pairwise_disjoint(paths)
+
+
 def test_rules_json_no_held_out() -> None:
     """D2/D10: shared/rules.json must not contain held-out Indic tokens once populated."""
     held_out, min_len, max_len = load_held_out_tokens()
@@ -257,6 +279,61 @@ def test_extension_synced_lexicon_no_held_out() -> None:
         )
     held_out, _, _ = load_held_out_tokens()
     check_lexicon_no_held_out(EXT_SYNCED_LEXICON_PATH, held_out)
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def test_shared_dict_ranks_no_held_out_and_valid_hashes() -> None:
+    """shared/dict_ranks.json must have 0 entries matching/containing held-out tokens and valid source hashes."""
+    assert SHARED_DICT_RANKS_PATH.exists(), f"Missing {SHARED_DICT_RANKS_PATH}"
+    data = json.loads(SHARED_DICT_RANKS_PATH.read_text(encoding="utf-8"))
+    held_out, min_len, max_len = load_held_out_tokens()
+    ranks = data.get("ranks")
+    assert isinstance(ranks, dict) and len(ranks) > 10000
+
+    leaked = []
+    for tok in ranks:
+        if tok in held_out or build_dataset._contains_held_out(features.normalise_leet(tok), held_out, min_len, max_len):
+            leaked.append(tok)
+    assert not leaked, f"Held-out token substring/exact leakage in dict_ranks.json: {leaked[:10]}"
+
+    src_hashes = data.get("source_hashes") or {}
+    for rel_path in ("data/lexicon_full.json", "shared/lexicon.json", "ml/features.py"):
+        p = Path(rel_path)
+        if p.exists():
+            assert src_hashes.get(rel_path) == _file_sha256(p), (
+                f"dict_ranks.json source_hashes mismatch for {rel_path}"
+            )
+
+
+def test_shared_indic_trigrams_no_held_out_and_valid_hashes() -> None:
+    """shared/indic_trigrams.json must verify 0 held-out leakage and matching source hashes."""
+    assert SHARED_INDIC_TRIGRAMS_PATH.exists(), f"Missing {SHARED_INDIC_TRIGRAMS_PATH}"
+    data = json.loads(SHARED_INDIC_TRIGRAMS_PATH.read_text(encoding="utf-8"))
+    check = data.get("held_out_check") or {}
+    assert check.get("passed") is True
+    assert check.get("indic_held_out_hits") == 0
+    assert check.get("bg_held_out_hits") == 0
+
+    llr = data.get("llr")
+    assert isinstance(llr, dict) and len(llr) > 100
+
+    src_hashes = data.get("source_hashes") or {}
+    for rel_path in ("data/processed/train.csv", "shared/lexicon.json", "ml/features.py"):
+        p = Path(rel_path)
+        if p.exists():
+            assert src_hashes.get(rel_path) == _file_sha256(p), (
+                f"indic_trigrams.json source_hashes mismatch for {rel_path}"
+            )
 
 
 # ---------------------------------------------------------------------------

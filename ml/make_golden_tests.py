@@ -67,6 +67,8 @@ def generate_golden_tests(
     model_dict = json.loads(model_path.read_text(encoding="utf-8"))
     shared_lex_data = json.loads(shared_lex_path.read_text(encoding="utf-8"))
     lex = features.load_lexicon(shared_lex_path)
+    dict_ranks = features.load_dict_ranks()
+    indic_trigrams = features.load_indic_trigrams()
     held_out, min_held, max_held = _load_held_out(full_lex_path, shared_lex_path)
     classes: list[str] = list(model_dict["classes"])
 
@@ -117,7 +119,7 @@ def generate_golden_tests(
         if not _add_case("edge_cases", pw):
             raise RuntimeError(f"Failed to add edge case: {pw!r}")
 
-    # 3. Leetspeak including 1->i inside words (10)
+    # 3. Leetspeak including 1->i inside words and dictionary-leet + suffixes (12)
     leet_passwords = [
         "k1ller",
         "letme1n",
@@ -129,6 +131,8 @@ def generate_golden_tests(
         "P@$$w0rd",
         "3x@mpl3",
         "57r0ng!23",
+        "4dventur3!",
+        "sunsh1ne_2024",
     ]
     for pw in leet_passwords:
         if not _add_case("leetspeak", pw):
@@ -203,7 +207,8 @@ def generate_golden_tests(
     for idx, (category, pw) in enumerate(raw_cases, start=1):
         if _has_held_out(pw, held_out, min_held, max_held):
             raise AssertionError(f"LEAK DETECTED in golden case {idx} ({category}): {pw!r}")
-        fv = features.extract(pw, lexicon=lex)
+        fv = features.extract(pw, lexicon=lex, dict_ranks=dict_ranks, indic_trigrams=indic_trigrams)
+        assert len(fv) == len(features.FEATURE_NAMES) == 30
         fv_fmt = [export_model.fmt_f32(v) for v in fv]
         probs = export_model.predict_proba_from_exported(model_dict, fv)
         probs_fmt = [export_model.fmt_f32(p) for p in probs]

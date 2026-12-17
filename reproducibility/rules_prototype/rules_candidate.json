@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0.0-candidate",
+  "owner": "Member 2 prototype for Member 3",
+  "cap_semantics": "final_tier = min(ml_tier, min_triggered_max_tier); if downgraded, set confidence = null",
+  "rules": [
+    {
+      "id": "R1_unseen_name_year",
+      "description": "Looks like an unfamiliar name or regional word with a 4-digit year suffix",
+      "pattern_type": "feature_regex_cap",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 4,
+      "enabled": true,
+      "regex": "^[A-Za-z]{4,10}(19|20)[0-9]{2}$",
+      "conditions": {
+        "has_indic_token": {"op": "==", "value": 0.0},
+        "indic_trigram_llr": {"op": ">=", "value": 0.2},
+        "dict_char_coverage": {"op": "<", "value": 0.6}
+      }
+    },
+    {
+      "id": "R2_unseen_name_short_digits",
+      "description": "Looks like an unfamiliar name or regional word with a 1-2 digit suffix",
+      "pattern_type": "feature_regex_cap",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 4,
+      "enabled": true,
+      "regex": "^[A-Za-z]{4,12}[^A-Za-z0-9]?[0-9]{1,2}$",
+      "conditions": {
+        "has_indic_token": {"op": "==", "value": 0.0},
+        "n_symbol": {"op": "<=", "value": 1.0},
+        "n_digit": {"op": "between", "min": 1.0, "max": 2.0},
+        "length": {"op": "<=", "value": 13.0},
+        "longest_alpha_run_len": {"op": ">=", "value": 4.0},
+        "indic_trigram_llr": {"op": ">=", "value": 0.2},
+        "dict_char_coverage": {"op": "<", "value": 0.6}
+      }
+    },
+    {
+      "id": "R3_pure_alpha_name_combo",
+      "description": "Pure-letter word combination matching Indic name phonetics without digits or symbols",
+      "pattern_type": "feature_regex_cap",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 8,
+      "enabled": true,
+      "regex": "^[A-Za-z]{8,16}$",
+      "conditions": {
+        "indic_trigram_llr": {"op": ">=", "value": 0.5},
+        "dict_char_coverage": {"op": "<", "value": 0.85},
+        "any_of": ["has_camel_split_in_pw", "has_indic_token == 1.0"]
+      }
+    },
+    {
+      "id": "R4_two_alpha_separator_combo",
+      "description": "Two alphabetic name-like tokens joined by a single separator without digits",
+      "pattern_type": "feature_regex_cap",
+      "max_tier": "Strong",
+      "max_tier_id": 2,
+      "min_token_length": 3,
+      "enabled": true,
+      "regex": "^[A-Za-z]{3,12}[_\\-!@#$%^&*+=.? ][A-Za-z]{3,12}$",
+      "conditions": {
+        "n_digit": {"op": "==", "value": 0.0},
+        "any_of": ["has_indic_token == 1.0", "indic_trigram_llr >= 0.2"]
+      }
+    },
+    {
+      "id": "R5_unseen_short_leet",
+      "description": "Short unfamiliar name-like stem with simple leetspeak substitutions",
+      "pattern_type": "feature_regex_cap",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 4,
+      "enabled": true,
+      "regex": "^[A-Za-z013457@!$]{4,11}([^A-Za-z0-9][0-9]{1,2})?$",
+      "conditions": {
+        "has_indic_token": {"op": "==", "value": 0.0},
+        "leet_count": {"op": ">=", "value": 1.0},
+        "n_symbol": {"op": "<=", "value": 1.0},
+        "n_upper": {"op": "<=", "value": 2.0},
+        "n_digit": {"op": "between", "min": 1.0, "max": 4.0},
+        "length": {"op": "<=", "value": 11.0},
+        "longest_alpha_run_len": {"op": ">=", "value": 3.0},
+        "indic_trigram_llr": {"op": ">=", "value": 0.5},
+        "dict_char_coverage": {"op": "<", "value": 0.6}
+      }
+    }
+  ]
+}
