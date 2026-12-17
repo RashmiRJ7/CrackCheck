@@ -1,10 +1,10 @@
 # Hybrid Rule Specification for Member 3 (and JS Parity for Member 4)
 
-Owner: Prototype spec by Member 2 (`scratch/rules_candidate.json`, `scratch/hybrid_candidate.py`); Production `shared/rules.json` + `ml/hybrid.py` owned by Member 3; `extension/lib/rules.js` + `analyze.js` owned by Member 4.
+Owner: Prototype spec by Member 2 (`reproducibility/rules_prototype/rules_candidate.json`, `reproducibility/rules_prototype/hybrid_candidate.py`); Production `shared/rules.json` + `ml/hybrid.py` owned by Member 3; `extension/lib/rules.js` + `analyze.js` owned by Member 4.
 
 ## 1. Frozen Prototype Artifacts & Verification
-- `scratch/rules_candidate.json`: SHA256 `3f42c187d6aad85fd19bc51b4703c1f25bd663624034a7be4e0b410a89e2f429`
-- `scratch/hybrid_candidate.py`: SHA256 `90d49d3835511a26ac5fa84de6f0b8bfe0235f5f205947e3062226743a261fe2`
+- `reproducibility/rules_prototype/rules_candidate.json`: SHA256 `3f42c187d6aad85fd19bc51b4703c1f25bd663624034a7be4e0b410a89e2f429`
+- `reproducibility/rules_prototype/hybrid_candidate.py`: SHA256 `90d49d3835511a26ac5fa84de6f0b8bfe0235f5f205947e3062226743a261fe2`
 - **No-word-list rule check:** All 5 rules use **zero word lists, lexicons, or dictionaries**. Inputs are strictly the raw ASCII password string `pw` and the 30 extracted float32 feature values `fv[0..29]` from `ml/features.py` / `extension/lib/features.js`.
 
 ## 2. Cap & Result Semantics (`docs/08-contracts.md` Sections 1 & 4, D10)
