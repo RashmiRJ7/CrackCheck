@@ -68,7 +68,7 @@ def run_build_indic_v3(args: argparse.Namespace) -> int:
         held_by_cat[cat] = sorted(tok for tok in full_cat if tok in held_out_set)
 
     rng = random.Random(args.seed)
-    pool_size = max(args.n * 4, 12000)
+    pool_size = max(args.n * 6, 18000)
     candidates = make_indic_testset._generate_candidate_pool(
         mode="heldout",
         tokens_by_cat=held_by_cat,

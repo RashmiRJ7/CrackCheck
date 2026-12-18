@@ -197,11 +197,13 @@ def build_indic_trigrams_payload(
     assert indic_hits == 0, f"Held-out leak in seen Indic lexicon: {indic_hits}"
 
     bg_df = extract_train_real_bg_df(train_csv_path)
-    bg_words_used = {t for t, c in bg_df.items() if c >= 2 and t not in seen_indic}
+    # Exclude held-out tokens in case train.csv predates a lexicon expansion; Phase 4 D3 filter ensures 0 in train.csv.
+    filtered_bg_df = Counter({t: c for t, c in bg_df.items() if t not in held_out})
+    bg_words_used = {t for t, c in filtered_bg_df.items() if c >= 2 and t not in seen_indic}
     bg_hits = len(bg_words_used & held_out)
     assert bg_hits == 0, f"Held-out leak in train real-leak background: {bg_hits}"
 
-    llr = compute_trigram_llr_table(seen_indic, bg_df)
+    llr = compute_trigram_llr_table(seen_indic, filtered_bg_df)
     return {
         "schema_version": "1.0",
         "source_description": (

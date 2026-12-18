@@ -1,15 +1,15 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "dataset_split_seed": 42,
   "lexicon_split_seed": 42,
   "sha256_hashes": {
-    "test_general.csv": "84f0e7357201c8e94d57db4e6e4bfc044a9ba23be7e0260e19b1ffb3bdce4435",
-    "test_freq_weak.csv": "3490d82e5cc853020799aed655c851cc8d741f4f5b1917a289728790406d5246",
-    "test_indic_seen.csv": "f3b7ef02560ffff62a56a360a9f9ea80b7f2485b89c1c920c7bbe06612cc848d",
-    "test_indic_heldout.csv": "a310dd375dd56cb70539b77cd55b04561b22fc85a980ea803309d59b30261ad0",
-    "test_general_v2.csv": "3f9daf7e6e54f6e74c40ad0776f686f3b552e2e51bbe42e062adc6bc00f7c7d5",
-    "test_indic_heldout_v2.csv": "5700d1909cf480fe84d69a62da609d067e03df596ec112a6f41326cab70c6bbf",
-    "test_indic_heldout_v3.csv": "0c19cbb5628cf7992684fbc0c35bea5cb3ea02a811bf19f1a900d1c180a0cc95"
+    "test_general.csv": "69cfc0f5745b10ea34de2a1cf2932496fd6a925fd9b22dde23cb5a7e6d19baef",
+    "test_freq_weak.csv": "3a710ab123640cdfd77eee91c77ef8018a2308e350bb77e286dd88a23b25f7ac",
+    "test_indic_seen.csv": "9f8b75655b74c0b12634cb16d7c73f22ce08b221111c11b3d453e8003d269ddf",
+    "test_indic_heldout.csv": "3389db1b116cfaefcbe60e8e37f56ead913b2b48a1313d943ceae3d5ea3b920b",
+    "test_general_v2.csv": "183dfc481efe2b548b6083bdc44899d0145b27bd9bbcf52a8fa4d89f22b71634",
+    "test_indic_heldout_v2.csv": "747dd44ff0e1fad212f544fed34e2c8d789c2877287a9ba991d604e7a298244e",
+    "test_indic_heldout_v3.csv": "2c13a966110931e56e05ded1b5c812caf3d407b344e6c516745deb5a1bcf4587"
   },
   "dataset_sources": [
     {
@@ -24,7 +24,7 @@
       "filename": "rockyou_sample.txt",
       "sha256": "fcadb97468d8710b348c7e1bdcdb63061b08f4d24b300819c5094c90ab24a46c",
       "rows_read": 160000,
-      "clean_unique_rows": 155444
+      "clean_unique_rows": 155443
     },
     {
       "source": "seclists_common_10k",
@@ -49,13 +49,13 @@
     }
   ],
   "counts": {
-    "train": 144750,
-    "val": 18049,
-    "test_general": 18818,
+    "train": 90747,
+    "val": 11399,
+    "test_general": 12088,
     "test_freq_weak": 2000,
     "test_indic_seen": 3000,
     "test_indic_heldout": 3000,
-    "test_general_v2": 18000,
+    "test_general_v2": 18725,
     "test_indic_heldout_v2": 3000,
     "test_indic_heldout_v3": 3000
   },
@@ -63,29 +63,29 @@
     "non_ascii": 2,
     "over_128": 0,
     "empty": 1,
-    "duplicates": 14384,
-    "leak_train": 5793,
-    "leak_val": 769,
-    "tier_balance": 0
+    "duplicates": 14385,
+    "leak_train": 5962,
+    "leak_val": 689,
+    "tier_balance": 122294
   },
   "tier_distribution": {
     "train": {
-      "Weak": 49776,
-      "Moderate": 28158,
-      "Strong": 16084,
-      "Very Strong": 50732
+      "Weak": 32286,
+      "Moderate": 18048,
+      "Strong": 10261,
+      "Very Strong": 30152
     },
     "val": {
-      "Weak": 6223,
-      "Moderate": 3522,
-      "Strong": 2008,
-      "Very Strong": 6296
+      "Weak": 4061,
+      "Moderate": 2254,
+      "Strong": 1284,
+      "Very Strong": 3800
     },
     "test_general": {
-      "Weak": 6281,
-      "Moderate": 3589,
-      "Strong": 2140,
-      "Very Strong": 6808
+      "Weak": 4355,
+      "Moderate": 2270,
+      "Strong": 1308,
+      "Very Strong": 4155
     },
     "test_freq_weak": {
       "Weak": 2000,
@@ -106,10 +106,10 @@
       "Very Strong": 750
     },
     "test_general_v2": {
-      "Weak": 5469,
-      "Moderate": 3737,
-      "Strong": 2176,
-      "Very Strong": 6618
+      "Weak": 6290,
+      "Moderate": 4002,
+      "Strong": 2143,
+      "Very Strong": 6290
     },
     "test_indic_heldout_v2": {
       "Weak": 750,
@@ -123,5 +123,7 @@
       "Strong": 750,
       "Very Strong": 750
     }
-  }
+  },
+  "revision": "v2-lexicon-expansion",
+  "git_baseline_commit": "3eedabdecdffb15d3451a5c87d12eb4bcc2f41e3"
 }

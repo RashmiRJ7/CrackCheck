@@ -34,6 +34,8 @@ Given a password string `pw`, the estimator returns:
 | `reasons` | `Array<{ source, text }>` | Non-empty human-readable explanation list. Each item has `source`: `"rule"` or `"ablation"`, and `text`: plain-English explanation (ablation items clearly framed as approximate influence). |
 | `zxcvbnTier` | `string` | Output of plain `zxcvbn` (`4.4.x`) mapped identically from score: `0–1 -> "Weak"`, `2 -> "Moderate"`, `3 -> "Strong"`, `4 -> "Very Strong"`. |
 
+> **Internal Rules Evaluator Contract (`CrackRules.evaluate` / `ml/hybrid.py`):** Accepts `(password, rulesJson, lexiconJson, features)` and returns `{ ruleCapIndex, ruleCap, ruleReasons }` where `ruleCapIndex` is an integer `0..3` (`3` = no cap), `ruleCap` is its corresponding tier string, and `ruleReasons` is a flat array of `{ source: "rule", text: string }` objects (never double-wrapped by `analyze.js`).
+
 ---
 
 ## 2. Feature Specification (`ml/features.py` & `extension/lib/features.js`)
@@ -241,6 +243,34 @@ while i < n:
 - **`1 -> i` is FINAL:** Confirmed on `train.csv` real rows (`31` vs `4` on flanked leetspeak `[a-z]1[a-z]`, `20` vs `6` on `shared/lexicon.json`); no change to `LEET_MAP`.
 - **Substring lexicon semantics for features:** Lexicon features match non-overlapping substrings (`length >= 4`) on `norm`, whereas `shared/rules.json` enforces whole-token semantics (D10).
 
+### 2.8 Feature Spec v1.2 (Phase 4 Accuracy Revision — Locked After `val.csv` Ablation)
+
+> **Status: LOCKED v1.2 (Amendment A3 / D17)** — Validated via `val.csv` ablation (`17,117` D3-clean rows across raw oracle, A1-policy-capped, and `1,366` masked-Indic views). Candidate `alpha_stem_coverage` was **pruned** (removing it improved `a1_preview_val` F1 `+0.0015` and masked-Indic F1 `+0.0104`). Retained **`38` features across `13` contiguous groups** (`0..37`). All features enforce ASCII `0x20–0x7E`, empty string -> `0.0`, guarded division, and `np.float32` / `Math.fround()` parity.
+
+#### Modifications to v1.1 Features
+1. **`DictFrequency` (`27..30`) — Lexicon-Aware `compute_dict_and_estimator`:**
+   - During Pass 1 & Pass 2 dictionary scanning, treat substrings (`length >= 4`) matching `shared/lexicon.json` (`INDIC` union or `COMMON`) as known dictionary entries with effective rank `min(dict_rank, 500)` (`log10(500) ≈ 2.69897`). Zero held-out tokens are ever used.
+
+#### Added Features (`+8` Features, Contiguous `38`-Feature / `13`-Group Layout)
+
+| 0-Idx | Feature | Definition / Formula | Group | Type | Edge Cases |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 18 | `norm_word_plus_suffix` | `1` if `raw[0]` is `[A-Za-z]` AND (`word_plus_suffix == 1` OR `_norm_leet_single_digits(raw)` is `>= 1` `[a-z]` followed by `>= 1` non-`[a-z]` chars to end), else `0` | `Structure` | `bool` | Empty or starts with non-letter -> `0`; catches `R0h1t@55558989` (`1.0`). |
+| 19 | `is_alpha_only` | `1` if `n > 0` and `n_digit == 0` and `n_symbol == 0`, else `0` | `Structure` | `bool` | Empty -> `0`; flags `Mekhala`, `Vidhyadeesh`. |
+| 20 | `n_class_transitions` | Count of adjacent pairs `i..i+1` in `raw` with different ASCII class (`lower`, `upper`, `digit`, `symbol`), divided by `n - 1` | `Structure` | `float32` | `n <= 1` -> `0.0`; range `[0.0, 1.0]`. |
+| 31 | `has_dob_pattern` | `1` if `raw` contains a valid 8-digit (`DDMMYYYY` / `YYYYMMDD`), 6-digit (`DDMMYY`), or separator-delimited (`DD/MM/YYYY`, `DD-MM-YY`, `YYYY-MM-DD` with `/`, `-`, `.`) calendar date (`month 01..12`, valid day for month, 4-digit year `1940..2029`), else `0` | `NumericPatterns` | `bool` | `n < 6` -> `0`; rejects invalid calendar dates like `31021999`. |
+| 32 | `digit_unique_ratio` | `(count of distinct [0-9] chars in raw) / n_digit` | `NumericPatterns` | `float32` | `n_digit == 0` -> `0.0`; e.g., `55558989` -> `3/8 = 0.375`. |
+| 33 | `max_chunk_repeat` | Max total chars (`>= 4`) covered by a contiguous repeated 2- or 3-char unit in `lower_raw` (e.g., `8989` -> `4`, `123123` -> `6`), else `0` | `NumericPatterns` | `int` | `n < 4` -> `0`; `55558989` -> `4`. |
+| 36 | `indic_trigram_max_window_llr` | Max mean trigram LLR over any contiguous 4-trigram slice of `^best_run$` (`indic_trigrams.json`); if `len(trigrams) <= 4`, equals `indic_trigram_llr` | `IndicNameLikeness` | `float32` | `len(best_run) < 2` -> `0.0`; boosts compound Indian names (e.g. `Vidhya+deesh`). |
+| 37 | `pronounceability_cv_ratio` | On `best_run` (`[a-z]+`), fraction of adjacent pairs `(best_run[i], best_run[i+1])` with one vowel `{a,e,i,o,u}` and one consonant | `IndicNameLikeness` | `float32` | `len(best_run) < 2` -> `0.0`; range `[0.0, 1.0]`. |
+
+**Final Contiguous `13`-Group Layout (`0..37`):**
+- `Length`: `[0, 1]` | `CharClasses`: `[2, 3, 4, 5, 6]` | `Entropy`: `[7]` | `RepeatsSequences`: `[8, 9, 10]` | `KeyboardWalk`: `[11]` | `YearsSuffix`: `[12, 13, 14]` | `Leetspeak`: `[15]`
+- `Structure`: `[16, 17, 18, 19, 20]` (`word_plus_suffix`, `capitalised_first_only`, `norm_word_plus_suffix`, `is_alpha_only`, `n_class_transitions`)
+- `IndicLexicon`: `[21, 22, 23]` | `CommonTokens`: `[24, 25, 26]` | `DictFrequency`: `[27, 28, 29, 30]`
+- `NumericPatterns`: `[31, 32, 33]` (`has_dob_pattern`, `digit_unique_ratio`, `max_chunk_repeat`)
+- `IndicNameLikeness`: `[34, 35, 36, 37]` (`indic_trigram_llr`, `longest_alpha_run_len`, `indic_trigram_max_window_llr`, `pronounceability_cv_ratio`)
+
 ---
 
 ## 3. `shared/model.json` Schema
@@ -284,21 +314,31 @@ Each entry in `trees` has parallel node arrays of length `n_nodes`:
 
 ## 4. `shared/rules.json` Schema
 
-> **Status: STUB — TO BE FILLED in Day 1 alignment hour** (Owned by Member 3; frozen at Day 1 evening).
+> **Status: LOCKED v1.1 (Amendment A4 / D10)** — Owned by Member 3 (`ml/hybrid.py`, `shared/rules.json`) and mirrored identically by Member 4 (`extension/lib/rules.js`, `extension/lib/analyze.js`).
 
-Constraints from D10:
-- Rules can **only downgrade** (`final_tier = min(ML_tier, rule_cap)`).
-- Token matching operates on **whole tokens** of **minimum length 4** after lowercase + leetspeak normalisation.
+Constraints from D10 & Amendment A4:
+- Rules can **only downgrade** (`final_tier_id = min(ml_tier_id, min_triggered_max_tier_id)`).
+- When `final_tier_id < ml_tier_id`, `confidence` in `analyze(pw)` MUST be `null`.
+- Token matching operates on **whole tokens** of **minimum length 4** after lowercase + leetspeak normalisation; zero held-out tokens may appear in `shared/rules.json`.
+- **Anti-overreach guardrail (D4):** Every numeric/suffix/token rule MUST exclude genuine long random-suffix passwords (`uncovered_bruteforce_bits` / high-entropy suffix checks) and multi-word Diceware passphrases so OCR remains minimal.
 
-Planned fields per rule object (to confirm in Day 1 alignment):
+Top-level schema:
+- `schema_version`: `string` (`"1.1.0"`)
+- `cap_semantics`: `string` (`"final_tier = min(ml_tier, min_triggered_max_tier); if downgraded, set confidence = null"`)
+- `rules`: `Array<RuleObject>`
+
+Fields per `RuleObject`:
 | Key | Type | Description |
 | :--- | :--- | :--- |
-| `id` | `string` | Unique rule identifier (e.g., `"R01_INDIC_YEAR"`) |
-| `description` | `string` | Human-readable reason surfaced in `reasons[]` |
-| `pattern_type` | `string` | *TO BE FILLED (e.g., `"lexicon_plus_year"`, `"keyboard_walk"`, `"repeat_sequence"`)* |
-| `max_tier` | `string` | Tier cap enforced if rule triggers (`"Weak"` or `"Moderate"`) |
-| `min_token_length` | `int` | Minimum `4` for token-based rules |
+| `id` | `string` | Unique rule identifier (e.g., `"R01_KNOWN_TOKEN_SIMPLE"`) |
+| `description` | `string` | Plain-English reason emitted as `{ "source": "rule", "text": description }` |
+| `pattern_type` | `string` | One of: `"lexicon_plus_year"`, `"lexicon_plus_suffix"`, `"pure_alpha_cap"`, `"dob_pattern"`, `"repeated_chunk"`, `"keyboard_walk"`, `"repeat_sequence"`, `"word_plus_suffix"`, `"common_token"`, `"feature_regex_cap"` |
+| `max_tier` | `string` | Tier cap enforced if rule triggers (`"Weak"`, `"Moderate"`, or `"Strong"`) |
+| `max_tier_id` | `int` | Integer tier index corresponding to `max_tier` (`0=Weak`, `1=Moderate`, `2=Strong`) |
+| `min_token_length` | `int` | Minimum `4` for lexicon/token-based rules |
 | `enabled` | `bool` | Toggle flag |
+| `regex` | `string` *(optional)* | ASCII regex pattern (`fullmatch` in Python / anchored `^...$` in JS) used by `feature_regex_cap` |
+| `conditions` | `object` *(optional)* | Map of feature name -> `{ "op": "==\|!=\|<\|<=\|>\|>=", "value": float }` or `{ "op": "between", "min": float, "max": float }`, plus optional `"any_of"` predicates; all numeric thresholds compared as `float32` / `Math.fround()` |
 
 ---
 
@@ -395,11 +435,14 @@ Planned schema per entry (to confirm in Day 1 alignment):
 
 ## 7. Test-Split Manifest Format (`data/test_manifest.json`)
 
-> **Status: STUB — TO BE FILLED in Day 1 alignment hour** (Owned by Member 1; frozen Day 1 evening).
+> **Status: ACTIVE — Updated In Place on Revision (Amendment A2)** (Owned by Member 1).
 
-Planned fields to commit to `data/test_manifest.json`:
+Committed fields in `data/test_manifest.json`:
+- `schema_version`: string (`"1.0"` or `"2.0"` on lexicon-expansion revision)
+- `revision`: string (e.g., `"v2-lexicon-expansion"`)
+- `git_baseline_commit`: string (prior frozen baseline commit SHA `3eedabdecdffb15d3451a5c87d12eb4bcc2f41e3` for Git-history recovery)
 - `dataset_split_seed`: integer
 - `lexicon_split_seed`: integer
-- `dataset_sources`: list of dataset identifiers & versions
-- `counts`: `{ "train": N, "val": N, "test_general": N, "test_indic_seen": N, "test_indic_heldout": N, "test_freq_weak": N }`
+- `dataset_sources`: list of dataset identifiers, hashes, and row counts
+- `counts`: `{ "train": N, "val": N, "test_general": N, "test_indic_seen": N, "test_indic_heldout": N, "test_freq_weak": N, ... }`
 - `sha256_hashes`: map of frozen test filename (under `data/processed/`) -> SHA256 hex digest (verified by `ml/evaluate.py` and `tests/test_frozen_split.py` before every evaluation run)

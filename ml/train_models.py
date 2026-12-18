@@ -236,6 +236,11 @@ def _compute_metrics(
     weak_as_strong_vs = int(np.sum((y_true == 0) & (y_pred >= 2)))
     weak_uor = (weak_as_strong_vs / weak_total) if weak_total > 0 else 0.0
 
+    strong_vs_mask = (y_true == 2) | (y_true == 3)
+    strong_vs_total = int(np.sum(strong_vs_mask))
+    strong_vs_as_weak = int(np.sum(strong_vs_mask & (y_pred == 0)))
+    ocr = (strong_vs_as_weak / strong_vs_total) if strong_vs_total > 0 else 0.0
+
     overestimate_rate = float(np.mean(y_pred > y_true))
     underestimate_rate = float(np.mean(y_pred < y_true))
 
@@ -274,6 +279,7 @@ def _compute_metrics(
         "weak_total": weak_total,
         "weak_as_strong_vs_count": weak_as_strong_vs,
         "weak_as_strong_vs_rate": weak_uor,
+        "ocr": ocr,
         "overestimate_rate": overestimate_rate,
         "underestimate_rate": underestimate_rate,
         "indic_n": int(np.sum(indic_mask)),
@@ -310,6 +316,7 @@ def _print_model_detail(name: str, res: dict[str, Any]) -> None:
     print(
         f"Weak->Strong/VS: {m['weak_as_strong_vs_count']}/{m['weak_total']} "
         f"({100.0 * m['weak_as_strong_vs_rate']:.2f}%) | "
+        f"OCR={100.0 * m['ocr']:.2f}% | "
         f"overestimate={100.0 * m['overestimate_rate']:.2f}% | "
         f"underestimate={100.0 * m['underestimate_rate']:.2f}%"
     )

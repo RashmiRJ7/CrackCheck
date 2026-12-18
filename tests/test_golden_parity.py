@@ -64,7 +64,7 @@ def check_golden_parity_against_model(
         got_feats = features.extract(
             pw, lexicon=lex, dict_ranks=dict_ranks, indic_trigrams=indic_trigrams
         )
-        assert len(got_feats) == len(exp_feats) == len(features.FEATURE_NAMES) == 30, (
+        assert len(got_feats) == len(exp_feats) == len(features.FEATURE_NAMES) == 38, (
             f"{cid}: feature length mismatch."
         )
         for f_idx, (gf, ef) in enumerate(zip(got_feats, exp_feats)):
@@ -110,11 +110,11 @@ def test_golden_matches_live_xgboost_library() -> None:
     classes = list(model_dict["classes"])
     cases = golden["cases"]
 
-    strength = str(
-        (model_dict.get("training_meta") or {}).get("augmentation", {}).get("strength", "0x")
-    )
+    meta = model_dict.get("training_meta") or {}
+    strength = str((meta.get("augmentation") or {}).get("strength", "0x"))
+    xgb_params = meta.get("params") or None
     X_tr_aug, y_tr_aug, _ = train_final.get_augmented_train_arrays(strength)
-    xgb = export_model.train_xgb_08(X_tr_aug, y_tr_aug)
+    xgb = export_model.train_xgb_08(X_tr_aug, y_tr_aug, params=xgb_params)
     X_gold = np.asarray([c["features"] for c in cases], dtype=np.float32)
     lib_probs = xgb.predict_proba(X_gold)
 

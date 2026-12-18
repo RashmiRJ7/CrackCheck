@@ -1,5 +1,166 @@
 {
-  "_status": "PLACEHOLDER — TO BE POPULATED by Member 3 (schema locked Day 1 alignment/evening; see docs/08-contracts.md)",
-  "schema_version": "0.0.0-placeholder",
-  "rules": []
+  "schema_version": "1.1.0",
+  "cap_semantics": "final_tier = min(ml_tier, min_triggered_max_tier); if downgraded, set confidence = null",
+  "rules": [
+    {
+      "id": "R01_KNOWN_TOKEN_SIMPLE",
+      "description": "Contains a single known Indian or common password word combined with a 4-digit calendar year.",
+      "pattern_type": "lexicon_plus_year",
+      "max_tier": "Weak",
+      "max_tier_id": 0,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "exact_known_token": { "op": "==", "value": 1.0 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 30.0 },
+        "n_digit": { "op": "==", "value": 4.0 },
+        "n_symbol": { "op": "<=", "value": 2.0 },
+        "length": { "op": "<=", "value": 22.0 }
+      }
+    },
+    {
+      "id": "R02_KNOWN_TOKEN_SHORT_NUMERIC",
+      "description": "Contains a known Indian or common password word followed only by a short or repeated numeric suffix.",
+      "pattern_type": "lexicon_plus_suffix",
+      "max_tier": "Weak",
+      "max_tier_id": 0,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 25.0 },
+        "trailing_digit_len": { "op": ">=", "value": 1.0 },
+        "any_of": [
+          { "trailing_digit_len": { "op": "<=", "value": 4.0 } },
+          {
+            "all_of": [
+              { "digit_unique_ratio": { "op": "<=", "value": 0.2 } },
+              { "max_repeat_run": { "op": ">=", "value": 4.0 } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "R03_PURE_ALPHA_SHORT",
+      "description": "Uses only alphabetic characters up to 14 characters representing a single pronounceable or dictionary word.",
+      "pattern_type": "pure_alpha_cap",
+      "max_tier": "Weak",
+      "max_tier_id": 0,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "is_alpha_only": { "op": "==", "value": 1.0 },
+        "length": { "op": "<=", "value": 14.0 },
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "all_of": [
+          {
+            "any_of": [
+              { "n_upper": { "op": "<=", "value": 1.0 } },
+              { "n_lower": { "op": "==", "value": 0.0 } }
+            ]
+          },
+          {
+            "any_of": [
+              { "uncovered_bruteforce_bits": { "op": "<", "value": 45.0 } },
+              { "has_indic_token": { "op": "==", "value": 1.0 } },
+              {
+                "all_of": [
+                  { "indic_trigram_llr": { "op": ">=", "value": 0.5 } },
+                  { "indic_trigram_max_window_llr": { "op": ">=", "value": 0.5 } },
+                  { "pronounceability_cv_ratio": { "op": ">=", "value": 0.55 } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "R04_LEET_OR_NAME_PATTERNED_TAIL",
+      "description": "Uses a single word/leetspeak stem followed by repeated, chunked, sequential, or low-diversity digits.",
+      "pattern_type": "repeated_chunk",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "norm_word_plus_suffix": { "op": "==", "value": 1.0 },
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "trailing_digit_len": { "op": ">=", "value": 3.0 },
+        "n_symbol": { "op": "<=", "value": 3.0 },
+        "length": { "op": "<=", "value": 24.0 },
+        "any_of": [
+          { "has_indic_token": { "op": "==", "value": 1.0 } },
+          { "has_common_token": { "op": "==", "value": 1.0 } },
+          { "dict_char_coverage": { "op": ">=", "value": 0.3 } },
+          { "pronounceability_cv_ratio": { "op": ">=", "value": 0.5 } }
+        ]
+      }
+    },
+    {
+      "id": "R05_DOB_LOW_RANDOM",
+      "description": "Contains a single word combined with a predictable calendar date or birth-date pattern.",
+      "pattern_type": "dob_pattern",
+      "max_tier": "Weak",
+      "max_tier_id": 0,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "<=", "value": 1.0 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 28.0 },
+        "n_symbol": { "op": "<=", "value": 3.0 },
+        "length": { "op": "<=", "value": 22.0 },
+        "any_of": [
+          { "has_indic_token": { "op": "==", "value": 1.0 } },
+          { "has_common_token": { "op": "==", "value": 1.0 } },
+          { "dict_char_coverage": { "op": ">=", "value": 0.3 } },
+          { "pronounceability_cv_ratio": { "op": ">=", "value": 0.4 } }
+        ]
+      }
+    },
+    {
+      "id": "R06_YEAR_LOW_RANDOM_CAP",
+      "description": "Combines a single word stem with a 4-digit year and minimal extra randomness.",
+      "pattern_type": "feature_regex_cap",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "has_year_anywhere": { "op": "==", "value": 1.0 },
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "n_digit": { "op": "==", "value": 4.0 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 30.0 },
+        "n_upper": { "op": "<=", "value": 1.0 },
+        "n_symbol": { "op": "<=", "value": 2.0 },
+        "length": { "op": "<=", "value": 18.0 }
+      }
+    },
+    {
+      "id": "R07_REPEAT_OR_WALK_LOW_RANDOM",
+      "description": "Contains a long repeated-character run, keyboard walk, or sequential run with low extra entropy.",
+      "pattern_type": "repeat_sequence",
+      "max_tier": "Moderate",
+      "max_tier_id": 1,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 28.0 },
+        "length": { "op": "<=", "value": 20.0 },
+        "any_of": [
+          { "max_repeat_run": { "op": ">=", "value": 4.0 } },
+          { "longest_keyboard_walk": { "op": ">=", "value": 4.0 } },
+          { "longest_sequence_run": { "op": ">=", "value": 5.0 } }
+        ]
+      }
+    }
+  ]
 }

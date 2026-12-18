@@ -3,7 +3,7 @@
 Owner: Member 2
 Inputs: password string, shared/lexicon.json (70% split), shared/dict_ranks.json (cleaned),
         shared/indic_trigrams.json
-Outputs: list of 30 float32-cast Python floats
+Outputs: list of 38 float32-cast Python floats
 """
 
 from __future__ import annotations
@@ -15,10 +15,12 @@ import sys
 from typing import Any
 import numpy as np
 
-FEATURE_SPEC_VERSION: str = "1.1"
+FEATURE_SPEC_VERSION: str = "1.2"
 MAX_LEN: int = 128
 DICT_RANK_SENTINEL: float = 6.0
 _FACTORIALS: tuple[int, ...] = (1, 1, 2, 6, 24, 120, 720)
+_DAYS_IN_MONTH: tuple[int, ...] = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+_VOWELS: frozenset[str] = frozenset(("a", "e", "i", "o", "u"))
 
 LEET_MAP: dict[str, str] = {
     "@": "a",
@@ -63,6 +65,9 @@ FEATURE_NAMES: list[str] = [
     "leet_count",
     "word_plus_suffix",
     "capitalised_first_only",
+    "norm_word_plus_suffix",
+    "is_alpha_only",
+    "n_class_transitions",
     "has_indic_token",
     "indic_coverage",
     "longest_indic_token_len",
@@ -73,8 +78,13 @@ FEATURE_NAMES: list[str] = [
     "dict_char_coverage",
     "est_log10_guesses",
     "uncovered_bruteforce_bits",
+    "has_dob_pattern",
+    "digit_unique_ratio",
+    "max_chunk_repeat",
     "indic_trigram_llr",
     "longest_alpha_run_len",
+    "indic_trigram_max_window_llr",
+    "pronounceability_cv_ratio",
 ]
 
 FEATURE_GROUPS: dict[str, list[int]] = {
@@ -85,11 +95,12 @@ FEATURE_GROUPS: dict[str, list[int]] = {
     "KeyboardWalk": [11],
     "YearsSuffix": [12, 13, 14],
     "Leetspeak": [15],
-    "Structure": [16, 17],
-    "IndicLexicon": [18, 19, 20],
-    "CommonTokens": [21, 22, 23],
-    "DictFrequency": [24, 25, 26, 27],
-    "IndicNameLikeness": [28, 29],
+    "Structure": [16, 17, 18, 19, 20],
+    "IndicLexicon": [21, 22, 23],
+    "CommonTokens": [24, 25, 26],
+    "DictFrequency": [27, 28, 29, 30],
+    "NumericPatterns": [31, 32, 33],
+    "IndicNameLikeness": [34, 35, 36, 37],
 }
 
 _DEFAULT_LEXICON_PATH: Path = Path(__file__).resolve().parent.parent / "shared" / "lexicon.json"
@@ -466,6 +477,7 @@ def compute_dict_and_estimator(
     norm: str,
     lower_raw: str,
     dict_ranks: dict[str, Any],
+    lexicon: dict[str, Any] | None = None,
 ) -> tuple[float, float, float, float]:
     """Compute (dict_best_log10_rank, dict_char_coverage, est_log10_guesses, uncovered_bruteforce_bits)."""
     n = len(raw)
@@ -474,7 +486,27 @@ def compute_dict_and_estimator(
 
     ranks: dict[str, int] = dict_ranks.get("ranks") or {}
     max_tok_raw = dict_ranks.get("max_tok")
-    max_tok = int(max_tok_raw) if isinstance(max_tok_raw, int) else _max_token_len(set(ranks))
+    dict_max = int(max_tok_raw) if isinstance(max_tok_raw, int) else _max_token_len(set(ranks))
+    indic_set: set[str] = lexicon.get("indic", set()) if lexicon else set()
+    common_set: set[str] = lexicon.get("common", set()) if lexicon else set()
+    indic_max = (
+        int(lexicon["indic_max"])
+        if (lexicon and lexicon.get("indic_max") is not None)
+        else _max_token_len(indic_set)
+    )
+    common_max = (
+        int(lexicon["common_max"])
+        if (lexicon and lexicon.get("common_max") is not None)
+        else _max_token_len(common_set)
+    )
+    max_tok = max(dict_max, indic_max, common_max)
+
+    def _lookup_rank(sub: str, length: int) -> int | None:
+        r = ranks.get(sub)
+        if length >= 4 and (sub in indic_set or sub in common_set):
+            if r is None or r > 500:
+                return 500
+        return r
 
     pool_all = _char_pool_size(raw)
     bf_char_log10 = math.log10(pool_all) if pool_all > 1 else math.log10(2.0)
@@ -539,13 +571,13 @@ def compute_dict_and_estimator(
                         best_len = s_len
                         best_cost = cost
 
-        # 4) Cleaned dictionary substring match len >= 3 on norm (longest down to 3)
-        if ranks and max_tok >= 3:
+        # 4) Lexicon-aware dictionary substring match len >= 3 on norm (longest down to 3)
+        if max_tok >= 3:
             lim = n - i
             if max_tok < lim:
                 lim = max_tok
             for length in range(lim, 2, -1):
-                rank = ranks.get(norm[i : i + length])
+                rank = _lookup_rank(norm[i : i + length], length)
                 if rank is not None:
                     lr = math.log10(rank)
                     if lr < best_log10_rank:
@@ -580,7 +612,7 @@ def compute_dict_and_estimator(
     # Pure longest-first non-overlapping dictionary scan for coverage and remainder bits
     f1_covered = 0
     f1_uncov_chars: list[str] = []
-    if ranks and max_tok >= 3:
+    if max_tok >= 3:
         j = 0
         while j < n:
             found = 0
@@ -588,7 +620,7 @@ def compute_dict_and_estimator(
             if max_tok < lim:
                 lim = max_tok
             for length in range(lim, 2, -1):
-                rank = ranks.get(norm[j : j + length])
+                rank = _lookup_rank(norm[j : j + length], length)
                 if rank is not None:
                     lr = math.log10(rank)
                     if lr < best_log10_rank:
@@ -647,13 +679,13 @@ def _norm_leet_single_digits(raw: str) -> str:
     return "".join(out)
 
 
-def compute_indic_name_likeness(
+def compute_indic_extended(
     raw: str,
     indic_trigrams: dict[str, Any],
-) -> tuple[float, int]:
-    """Compute (indic_trigram_llr, longest_alpha_run_len) on raw."""
+) -> tuple[float, int, float, float]:
+    """Compute (indic_trigram_llr, longest_alpha_run_len, indic_trigram_max_window_llr, pronounceability_cv_ratio)."""
     if not raw:
-        return 0.0, 0
+        return 0.0, 0, 0.0, 0.0
     norm_clean = _norm_leet_single_digits(raw)
     n = len(norm_clean)
     best_run = ""
@@ -671,16 +703,198 @@ def compute_indic_name_likeness(
 
     rlen = len(best_run)
     if rlen < 2:
-        return 0.0, rlen
+        return 0.0, rlen, 0.0, 0.0
 
     llr_map: dict[str, float] = indic_trigrams.get("llr") or {}
     default_llr = float(indic_trigrams.get("default_llr", 0.0))
     padded = f"^{best_run}$"
     count = len(padded) - 2
+    tri_vals: list[float] = []
     total = 0.0
     for idx in range(count):
-        total += llr_map.get(padded[idx : idx + 3], default_llr)
-    return total / count, rlen
+        val = llr_map.get(padded[idx : idx + 3], default_llr)
+        tri_vals.append(val)
+        total += val
+    mean_llr = total / count
+
+    if count <= 4:
+        max_win_llr = mean_llr
+    else:
+        win_sum = tri_vals[0] + tri_vals[1] + tri_vals[2] + tri_vals[3]
+        max_sum = win_sum
+        for idx in range(4, count):
+            win_sum += tri_vals[idx] - tri_vals[idx - 4]
+            if win_sum > max_sum:
+                max_sum = win_sum
+        max_win_llr = max_sum / 4.0
+
+    cv_pairs = 0
+    for idx in range(rlen - 1):
+        v1 = best_run[idx] in _VOWELS
+        v2 = best_run[idx + 1] in _VOWELS
+        if v1 != v2:
+            cv_pairs += 1
+    cv_ratio = cv_pairs / (rlen - 1)
+
+    return mean_llr, rlen, max_win_llr, cv_ratio
+
+
+def compute_indic_name_likeness(
+    raw: str,
+    indic_trigrams: dict[str, Any],
+) -> tuple[float, int]:
+    """Compute (indic_trigram_llr, longest_alpha_run_len) on raw."""
+    mean_llr, rlen, _max_win, _cv = compute_indic_extended(raw, indic_trigrams)
+    return mean_llr, rlen
+
+
+def compute_norm_word_plus_suffix(raw: str) -> int:
+    """Return 1 if raw starts with [A-Za-z] and _norm_leet_single_digits(raw) is letters then non-letters."""
+    n = len(raw)
+    if n < 2 or not _is_ascii_letter(raw[0]):
+        return 0
+    if compute_word_plus_suffix(raw) == 1:
+        return 1
+    norm_clean = _norm_leet_single_digits(raw)
+    m = len(norm_clean)
+    i = 0
+    while i < m and _is_ascii_lower(norm_clean[i]):
+        i += 1
+    if i == 0 or i == m:
+        return 0
+    for j in range(i, m):
+        if _is_ascii_lower(norm_clean[j]):
+            return 0
+    return 1
+
+
+def _char_class_id(ch: str) -> int:
+    if _is_ascii_lower(ch):
+        return 0
+    if _is_ascii_upper(ch):
+        return 1
+    if _is_ascii_digit(ch):
+        return 2
+    return 3
+
+
+def compute_n_class_transitions(raw: str) -> float:
+    """Return fraction of adjacent pairs in raw with differing ASCII class."""
+    n = len(raw)
+    if n <= 1:
+        return 0.0
+    changes = 0
+    prev = _char_class_id(raw[0])
+    for i in range(1, n):
+        cur = _char_class_id(raw[i])
+        if cur != prev:
+            changes += 1
+            prev = cur
+    return changes / (n - 1)
+
+
+def _is_valid_dm(day: int, month: int) -> bool:
+    return 1 <= month <= 12 and 1 <= day <= _DAYS_IN_MONTH[month]
+
+
+def _parse_digits(s: str, start: int, length: int) -> int:
+    val = 0
+    for k in range(length):
+        val = val * 10 + (ord(s[start + k]) - 0x30)
+    return val
+
+
+def compute_has_dob_pattern(raw: str) -> int:
+    """Return 1 if raw contains a valid DDMMYYYY, YYYYMMDD, DDMMYY, or separated date."""
+    n = len(raw)
+    if n < 6:
+        return 0
+
+    i = 0
+    while i < n:
+        if _is_ascii_digit(raw[i]):
+            j = i + 1
+            while j < n and _is_ascii_digit(raw[j]):
+                j += 1
+            rlen = j - i
+            if rlen == 8:
+                dd = _parse_digits(raw, i, 2)
+                mm = _parse_digits(raw, i + 2, 2)
+                yyyy = _parse_digits(raw, i + 4, 4)
+                if _is_valid_dm(dd, mm) and 1940 <= yyyy <= 2029:
+                    return 1
+                yyyy2 = _parse_digits(raw, i, 4)
+                mm2 = _parse_digits(raw, i + 4, 2)
+                dd2 = _parse_digits(raw, i + 6, 2)
+                if 1940 <= yyyy2 <= 2029 and _is_valid_dm(dd2, mm2):
+                    return 1
+            elif rlen == 6:
+                dd = _parse_digits(raw, i, 2)
+                mm = _parse_digits(raw, i + 2, 2)
+                if _is_valid_dm(dd, mm):
+                    return 1
+            i = j
+        else:
+            i += 1
+
+    for idx in range(n):
+        if not _is_ascii_digit(raw[idx]):
+            continue
+        if idx > 0 and _is_ascii_digit(raw[idx - 1]):
+            continue
+        if idx + 7 < n and raw[idx + 2] in ("/", "-", ".") and raw[idx + 5] == raw[idx + 2]:
+            if (
+                _is_ascii_digit(raw[idx + 1])
+                and _is_ascii_digit(raw[idx + 3])
+                and _is_ascii_digit(raw[idx + 4])
+                and _is_ascii_digit(raw[idx + 6])
+                and _is_ascii_digit(raw[idx + 7])
+            ):
+                dd = _parse_digits(raw, idx, 2)
+                mm = _parse_digits(raw, idx + 3, 2)
+                if _is_valid_dm(dd, mm):
+                    if (
+                        idx + 9 < n
+                        and _is_ascii_digit(raw[idx + 8])
+                        and _is_ascii_digit(raw[idx + 9])
+                        and (idx + 10 == n or not _is_ascii_digit(raw[idx + 10]))
+                    ):
+                        yyyy = _parse_digits(raw, idx + 6, 4)
+                        if 1940 <= yyyy <= 2029:
+                            return 1
+                    elif idx + 8 == n or not _is_ascii_digit(raw[idx + 8]):
+                        return 1
+        if idx + 9 < n and raw[idx + 4] in ("/", "-", ".") and raw[idx + 7] == raw[idx + 4]:
+            if (
+                all(_is_ascii_digit(raw[idx + k]) for k in (1, 2, 3, 5, 6, 8, 9))
+                and (idx + 10 == n or not _is_ascii_digit(raw[idx + 10]))
+            ):
+                yyyy = _parse_digits(raw, idx, 4)
+                mm = _parse_digits(raw, idx + 5, 2)
+                dd = _parse_digits(raw, idx + 8, 2)
+                if 1940 <= yyyy <= 2029 and _is_valid_dm(dd, mm):
+                    return 1
+    return 0
+
+
+def compute_max_chunk_repeat(lower_raw: str) -> int:
+    """Return max contiguous char coverage (>= 4) of a repeated 2- or 3-char unit."""
+    n = len(lower_raw)
+    if n < 4:
+        return 0
+    best = 0
+    for unit_len in (2, 3):
+        if n < 2 * unit_len:
+            continue
+        for i in range(0, n - 2 * unit_len + 1):
+            unit = lower_raw[i : i + unit_len]
+            pos = i + unit_len
+            while pos + unit_len <= n and lower_raw[pos : pos + unit_len] == unit:
+                pos += unit_len
+            cov = pos - i
+            if cov >= 2 * unit_len and cov > best:
+                best = cov
+    return best
 
 
 def _to_f32(value: float | int) -> float:
@@ -693,7 +907,7 @@ def extract(
     dict_ranks: dict[str, Any] | None = None,
     indic_trigrams: dict[str, Any] | None = None,
 ) -> list[float]:
-    """Extract the 30 float32-cast features for password pw."""
+    """Extract the 38 float32-cast features for password pw."""
     lex = _get_cached_lexicon() if lexicon is None else lexicon
     resolved_dict = (
         dict_ranks
@@ -721,12 +935,13 @@ def extract(
     raw = sanitize_and_cap(pw)
     n = len(raw)
     if n == 0:
-        return [0.0] * 30
+        return [0.0] * 38
 
     n_lower = 0
     n_upper = 0
     n_digit = 0
     distinct_chars: set[str] = set()
+    distinct_digits: set[str] = set()
     for ch in raw:
         distinct_chars.add(ch)
         if _is_ascii_lower(ch):
@@ -735,6 +950,7 @@ def extract(
             n_upper += 1
         elif _is_ascii_digit(ch):
             n_digit += 1
+            distinct_digits.add(ch)
 
     n_symbol = n - n_lower - n_upper - n_digit
     n_classes = (
@@ -764,6 +980,10 @@ def extract(
     word_plus_suffix = compute_word_plus_suffix(raw)
     capitalised_first_only = 1 if (n >= 2 and _is_ascii_upper(raw[0]) and n_upper == 1) else 0
 
+    norm_word_plus_suffix = compute_norm_word_plus_suffix(raw)
+    is_alpha_only = 1 if (n > 0 and n_digit == 0 and n_symbol == 0) else 0
+    n_class_transitions = compute_n_class_transitions(raw)
+
     norm = normalise_leet(raw)
     indic_covered, longest_indic_len = match_lexicon(norm, indic_set, indic_max)
     has_indic_token = 1 if longest_indic_len > 0 else 0
@@ -774,9 +994,14 @@ def extract(
     common_coverage = common_covered / n
 
     dict_rank, dict_cov, est_guesses, uncov_bits = compute_dict_and_estimator(
-        raw, norm, lower_raw, resolved_dict
+        raw, norm, lower_raw, resolved_dict, lex
     )
-    indic_llr, longest_alpha_run = compute_indic_name_likeness(raw, resolved_trig)
+    has_dob_pattern = compute_has_dob_pattern(raw)
+    digit_unique_ratio = (len(distinct_digits) / n_digit) if n_digit > 0 else 0.0
+    max_chunk_repeat = compute_max_chunk_repeat(lower_raw)
+    indic_llr, longest_alpha_run, max_win_llr, cv_ratio = compute_indic_extended(
+        raw, resolved_trig
+    )
 
     raw_values: list[float | int] = [
         n,
@@ -797,6 +1022,9 @@ def extract(
         leet_count,
         word_plus_suffix,
         capitalised_first_only,
+        norm_word_plus_suffix,
+        is_alpha_only,
+        n_class_transitions,
         has_indic_token,
         indic_coverage,
         longest_indic_len,
@@ -807,8 +1035,13 @@ def extract(
         dict_cov,
         est_guesses,
         uncov_bits,
+        has_dob_pattern,
+        digit_unique_ratio,
+        max_chunk_repeat,
         indic_llr,
         longest_alpha_run,
+        max_win_llr,
+        cv_ratio,
     ]
     return [_to_f32(val) for val in raw_values]
 

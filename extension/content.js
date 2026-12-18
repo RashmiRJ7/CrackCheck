@@ -239,8 +239,8 @@
       ["Keyboard sequence", features[11] >= 3],
       ["Year detected", features[12] > 0 || features[13] > 0],
       ["Leetspeak substitutions", features[15] > 0],
-      ["Word + suffix pattern", features[16] > 0],
-      ["Common token detected", features[21] > 0]
+      ["Word + suffix pattern", features[16] > 0 || features[18] > 0],
+      ["Common/Indic token detected", features[21] > 0 || features[24] > 0]
     ];
 
     container.innerHTML = checks.map(function (item) {
@@ -305,7 +305,7 @@
       : (result.confidence * 100).toFixed(1) + "%";
 
     shadow.querySelector(".technical").textContent =
-      "Model: XGBoost · 30 features · 12 feature groups" +
+      "Model: XGBoost · 38 features · 13 feature groups" +
       "\nModel confidence: " + confidence +
       "\nProcessing: locally in this browser.";
   }
@@ -335,21 +335,21 @@
     panel.shadow.querySelector(".checks").innerHTML = "";
   }
 
-  
-function isConfirmationField(input) {
-  const details = [
-    input.name || "",
-    input.id || "",
-    input.getAttribute("aria-label") || "",
-    input.placeholder || ""
-  ].join(" ").toLowerCase();
 
-  return (
-    details.includes("confirm") ||
-    details.includes("repeat") ||
-    details.includes("retype")
-  );
-}
+  function isConfirmationField(input) {
+    const details = [
+      input.name || "",
+      input.id || "",
+      input.getAttribute("aria-label") || "",
+      input.placeholder || ""
+    ].join(" ").toLowerCase();
+
+    return (
+      details.includes("confirm") ||
+      details.includes("repeat") ||
+      details.includes("retype")
+    );
+  }
 
 
   function getPrimaryPasswordFields() {
@@ -433,22 +433,22 @@ function isConfirmationField(input) {
       }, 300);
     }
 
-    
+
     input.addEventListener("input", update);
     input.addEventListener("change", update);
 
     input.addEventListener("focus", function () {
-    if (input.value) {
+      if (input.value) {
         update();
-    }
+      }
     });
 
     input.addEventListener("blur", function () {
-    setTimeout(function () {
+      setTimeout(function () {
         if (document.activeElement !== input) {
-        panel.shadow.querySelector(".panel").classList.add("hidden");
+          panel.shadow.querySelector(".panel").classList.add("hidden");
         }
-    }, 150);
+      }, 150);
     });
 
 
@@ -463,24 +463,24 @@ function isConfirmationField(input) {
   scanPage();
 
   const observer = new MutationObserver(function () {
-        scanPage();
-    });
+    scanPage();
+  });
 
-    observer.observe(document.documentElement, {
+  observer.observe(document.documentElement, {
     childList: true,
     subtree: true,
     attributes: true,
     attributeFilter: [
-        "type",
-        "autocomplete",
-        "name",
-        "id",
-        "placeholder"
+      "type",
+      "autocomplete",
+      "name",
+      "id",
+      "placeholder"
     ]
-    });
+  });
 
-    document.addEventListener("click", function () {
+  document.addEventListener("click", function () {
     setTimeout(scanPage, 250);
-    });
+  });
 
 })();

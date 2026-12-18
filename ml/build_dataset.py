@@ -13,6 +13,7 @@ from collections import Counter
 import csv
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -21,7 +22,12 @@ import re
 import sys
 import time
 from typing import Any
-from zxcvbn import zxcvbn
+from zxcvbn import (
+    matching as _zxcvbn_matching,
+    scoring as _zxcvbn_scoring,
+    time_estimates as _zxcvbn_time,
+    zxcvbn,
+)
 
 if __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -41,15 +47,259 @@ TOKEN_RE = re.compile(r"[a-z]+")
 VALID_COMMON_TOKEN_RE = re.compile(r"^[a-z]{4,}$")
 
 _WORKER_USER_INPUTS: list[str] = []
+_WORKER_FULL_TOKENS: set[str] = set()
+_WORKER_MAX_FULL_TOK: int = 0
+_WORKER_DICT_RANKS: dict[str, Any] = {"ranks": {}, "max_tok": 0}
+_WORKER_APPLY_A1_CAPS: bool = True
+_DEFAULT_DICT_RANKS_PATH = Path("shared/dict_ranks.json")
+_DEFAULT_SANITY_CSV = Path("data/processed/sanity_benchmark.csv")
+GIT_BASELINE_COMMIT = "3eedabdecdffb15d3451a5c87d12eb4bcc2f41e3"
 
 
-def _init_oracle_worker(user_inputs: list[str]) -> None:
-    global _WORKER_USER_INPUTS
-    _WORKER_USER_INPUTS = user_inputs
+def _init_oracle_worker(
+    user_inputs: list[str],
+    dict_ranks: dict[str, Any] | None = None,
+    apply_a1_caps: bool = True,
+) -> None:
+    global _WORKER_USER_INPUTS, _WORKER_FULL_TOKENS, _WORKER_MAX_FULL_TOK
+    global _WORKER_DICT_RANKS, _WORKER_APPLY_A1_CAPS
+    _WORKER_USER_INPUTS = [str(arg).lower() for arg in user_inputs]
+    _zxcvbn_matching.RANKED_DICTIONARIES["user_inputs"] = _zxcvbn_matching.build_ranked_dict(
+        _WORKER_USER_INPUTS
+    )
+    _WORKER_FULL_TOKENS = {t for t in _WORKER_USER_INPUTS if len(t) >= 4}
+    _WORKER_MAX_FULL_TOK = max((len(t) for t in _WORKER_FULL_TOKENS), default=0)
+    _WORKER_DICT_RANKS = dict_ranks if dict_ranks is not None else {"ranks": {}, "max_tok": 0}
+    _WORKER_APPLY_A1_CAPS = apply_a1_caps
+
+
+def _is_multiword_passphrase(raw: str) -> bool:
+    """D4 guardrail: detect 3+ separator-delimited alphabetic words (e.g. Diceware passphrases)."""
+    for sep in (" ", "-", "_", "."):
+        if sep in raw:
+            norm_s = raw.replace("-", " ").replace("_", " ").replace(".", " ")
+            parts = [p for p in norm_s.split(" ") if p]
+            alpha_parts = [p for p in parts if len(p) >= 3 and all(features._is_ascii_letter(c) for c in p)]
+            if len(alpha_parts) >= 3 and len(parts) >= 3:
+                return True
+    return False
+
+
+def _uncovered_bits_with_full_lex(
+    raw: str,
+    norm: str,
+    full_tokens: set[str],
+    max_full_tok: int,
+    dict_ranks: dict[str, Any],
+) -> float:
+    """Compute uncovered random brute-force bits outside Indic/dict/year/DOB/repeat/seq/chunk tokens."""
+    n = len(raw)
+    if n == 0:
+        return 0.0
+    ranks: dict[str, int] = dict_ranks.get("ranks") or {}
+    dict_max = int(dict_ranks.get("max_tok") or 0)
+    max_tok = max(dict_max, max_full_tok)
+    lower_raw = features._to_ascii_lower(raw)
+
+    covered = [False] * n
+    # Mark years, DOB-like digit/separated spans, repeats, chunk repeats, sequences
+    i = 0
+    while i < n:
+        if i + 4 <= n and features._is_year_window(raw, i):
+            for k in range(i, i + 4):
+                covered[k] = True
+        # Repeat runs >= 3 (or >= 2 for digits)
+        r_len = 1
+        while i + r_len < n and raw[i + r_len] == raw[i]:
+            r_len += 1
+        if r_len >= 3 or (r_len >= 2 and features._is_ascii_digit(raw[i])):
+            for k in range(i, i + r_len):
+                covered[k] = True
+        # Repeated 2- or 3-char chunks
+        for ulen in (2, 3):
+            if i + 2 * ulen <= n:
+                unit = lower_raw[i : i + ulen]
+                pos = i + ulen
+                while pos + ulen <= n and lower_raw[pos : pos + ulen] == unit:
+                    pos += ulen
+                if pos - i >= 2 * ulen:
+                    for k in range(i, pos):
+                        covered[k] = True
+        i += 1
+
+    # Mark monotonic sequences >= 3
+    for idx in range(n):
+        if idx + 3 <= n:
+            a, b = lower_raw[idx], lower_raw[idx + 1]
+            same_t = (features._is_ascii_lower(a) and features._is_ascii_lower(b)) or (
+                features._is_ascii_digit(a) and features._is_ascii_digit(b)
+            )
+            step = ord(b) - ord(a)
+            if same_t and (step == 1 or step == -1):
+                slen = 2
+                while idx + slen < n:
+                    pa, pb = lower_raw[idx + slen - 1], lower_raw[idx + slen]
+                    same2 = (features._is_ascii_lower(pa) and features._is_ascii_lower(pb)) or (
+                        features._is_ascii_digit(pa) and features._is_ascii_digit(pb)
+                    )
+                    if same2 and ord(pb) - ord(pa) == step:
+                        slen += 1
+                    else:
+                        break
+                if slen >= 3:
+                    for k in range(idx, idx + slen):
+                        covered[k] = True
+
+    # Mark DOB spans (6/8 digits or separated DD/MM/YYYY etc.) when has_dob_pattern fires
+    if features.compute_has_dob_pattern(raw) == 1:
+        for idx in range(n):
+            if features._is_ascii_digit(raw[idx]):
+                j = idx
+                while j < n and (features._is_ascii_digit(raw[j]) or raw[j] in ("/", "-", ".")):
+                    j += 1
+                digits_in_span = sum(1 for ch in raw[idx:j] if features._is_ascii_digit(ch))
+                if digits_in_span in (6, 8):
+                    for k in range(idx, j):
+                        covered[k] = True
+
+    # Mark Indic full_tokens (len >= 4) and dict_ranks (len >= 3) on norm
+    j = 0
+    while j < n:
+        found = 0
+        lim = min(max_tok, n - j)
+        for length in range(lim, 2, -1):
+            sub = norm[j : j + length]
+            if (length >= 4 and sub in full_tokens) or (sub in ranks):
+                found = length
+                break
+        if found > 0:
+            for k in range(j, j + found):
+                covered[k] = True
+            j += found
+        else:
+            j += 1
+
+    uncov_chars = [raw[k] for k in range(n) if not covered[k]]
+    if not uncov_chars:
+        return 0.0
+    pool_u = features._char_pool_size("".join(uncov_chars))
+    return len(uncov_chars) * math.log2(pool_u) if pool_u > 0 else 0.0
+
+
+def apply_a1_policy_caps(
+    password: str,
+    base_score: int,
+    full_tokens: set[str],
+    max_full_tok: int,
+    dict_ranks: dict[str, Any],
+) -> int:
+    """Apply Amendment A1 deterministic weak-pattern policy caps while respecting D4 guardrails."""
+    if base_score <= 1:
+        return base_score
+
+    raw = features.sanitize_and_cap(password)
+    n = len(raw)
+    if n == 0:
+        return base_score
+
+    # D4 Guardrail 1: genuine multi-word passphrases are never capped
+    if _is_multiword_passphrase(raw):
+        return base_score
+
+    lower_raw = features._to_ascii_lower(raw)
+    norm = features.normalise_leet(raw)
+
+    # D4 Guardrail 2: long high-entropy uncovered suffix (>= 45 bits, e.g., >=9 mixed random chars)
+    uncov_bits = _uncovered_bits_with_full_lex(raw, norm, full_tokens, max_full_tok, dict_ranks)
+    if uncov_bits >= 45.0:
+        return base_score
+
+    n_digit = sum(1 for ch in raw if features._is_ascii_digit(ch))
+    n_letter = sum(1 for ch in raw if features._is_ascii_letter(ch))
+    n_symbol = n - n_letter - n_digit
+    is_alpha_only = n > 0 and n_digit == 0 and n_symbol == 0
+
+    _cov_full, longest_full = features.match_lexicon(norm, full_tokens, max_full_tok)
+    dict_rank, dict_cov, _est, _uncov_d = features.compute_dict_and_estimator(
+        raw, norm, lower_raw, dict_ranks, {"indic": full_tokens, "common": set(), "indic_max": max_full_tok, "common_max": 0}
+    )
+    known_stem = (longest_full >= 4) or (dict_cov >= 0.40 and dict_rank <= 4.5)
+
+    _ewy, has_year_any, trailing_digits = features.compute_year_features(raw)
+    has_dob = features.compute_has_dob_pattern(raw)
+    norm_wps = features.compute_norm_word_plus_suffix(raw)
+    max_rep = features.compute_max_repeat_run(raw)
+    max_seq = features.compute_longest_sequence_run(lower_raw)
+    max_chunk = features.compute_max_chunk_repeat(lower_raw)
+
+    # Leading leeted/alpha stem + single optional separator + digit tail (no extra random chars in between)
+    tail_start = n - trailing_digits
+    stem_part = raw[:tail_start]
+    sep_count = 0
+    while stem_part and not features._is_ascii_letter(stem_part[-1]) and not features._is_ascii_digit(stem_part[-1]):
+        stem_part = stem_part[:-1]
+        sep_count += 1
+    norm_stem = features.normalise_leet(stem_part)
+    has_clean_leeted_stem = (
+        len(norm_stem) >= 4
+        and sep_count <= 1
+        and features._is_ascii_letter(raw[0])
+        and all(features._is_ascii_lower(c) for c in norm_stem)
+        and (
+            norm_stem in full_tokens
+            or norm_stem in (dict_ranks.get("ranks") or {})
+            or (longest_full >= 4 and longest_full >= len(norm_stem) - 2)
+        )
+    )
+
+    tail_str = raw[tail_start:]
+    distinct_tail_digits = set(tail_str)
+    tail_uniq_ratio = (len(distinct_tail_digits) / trailing_digits) if trailing_digits > 0 else 1.0
+
+    # For Policy Cap 2, ensure the stem itself isn't followed by extra non-separator random characters
+    strict_stem_plus_digits = False
+    if has_clean_leeted_stem and trailing_digits >= 1:
+        strict_stem_plus_digits = True
+    elif norm_wps == 1:
+        if has_dob == 1 and uncov_bits < 15.0:
+            strict_stem_plus_digits = True
+        else:
+            # Verify at most 2 non-digit chars lie outside matched Indic/dict tokens (e.g. '@', '_')
+            strict_stem_plus_digits = (len(stem_part) - max(longest_full, int(round(dict_cov * n)))) <= 2
+
+    cap = base_score
+    # Policy Cap 1: Pure-alphabetic single word <= 14 chars -> Weak (score 1)
+    if is_alpha_only and n <= 14:
+        cap = min(cap, 1)
+
+    # Policy Cap 2: Known INDIC/dict stem + optional separator + year / DOB / short numeric suffix (<= 4 digits) -> Weak (1)
+    if known_stem and strict_stem_plus_digits and (
+        has_year_any == 1 or has_dob == 1 or (1 <= trailing_digits <= 4)
+    ):
+        cap = min(cap, 1)
+
+    # Policy Cap 3: Leeted/alpha stem + separator + repeated/chunked/low-diversity digits -> Moderate (2) or Weak (1)
+    if has_clean_leeted_stem and trailing_digits >= 3 and (
+        tail_uniq_ratio <= 0.5 or max_rep >= 3 or max_chunk >= 4 or max_seq >= 4
+    ):
+        if n <= 11 or has_year_any == 1 or has_dob == 1 or len(distinct_tail_digits) == 1:
+            cap = min(cap, 1)
+        else:
+            cap = min(cap, 2)
+
+    return cap
 
 
 def _oracle_label_worker(password: str) -> int:
-    return int(zxcvbn(password, user_inputs=_WORKER_USER_INPUTS)["score"])
+    pw_for_zxcvbn = password[:72] if len(password) > 72 else password
+    matches = _zxcvbn_matching.omnimatch(pw_for_zxcvbn, _zxcvbn_matching.RANKED_DICTIONARIES)
+    res = _zxcvbn_scoring.most_guessable_match_sequence(pw_for_zxcvbn, matches)
+    base_score = int(_zxcvbn_time.estimate_attack_times(res["guesses"])["score"])
+    if _WORKER_APPLY_A1_CAPS:
+        return apply_a1_policy_caps(
+            password, base_score, _WORKER_FULL_TOKENS, _WORKER_MAX_FULL_TOK, _WORKER_DICT_RANKS
+        )
+    return base_score
 
 
 def _score_to_tier(score: int) -> str:
@@ -250,9 +500,9 @@ def _sample_sources(
     else:
         sampled.extend(rng.sample(c10k_pool, c10k_target))
 
-    # 4. synthetic_strong: 55,000 at n=200k, proportional across pattern_subtype
+    # 4. synthetic_strong: 110,000 at n=200k to keep Strong >= 10.5% at ~145k total after A1 caps
     strong_pool = pools["synthetic_strong"]
-    strong_target = round(55000 * scale)
+    strong_target = round(110000 * scale)
     if len(strong_pool) < strong_target:
         warnings.append(
             f"synthetic_strong has {len(strong_pool)} rows < target {strong_target}; taking all available."
@@ -276,18 +526,25 @@ def _oracle_label_all(
     rows: list[dict[str, Any]],
     user_inputs: list[str],
     workers: int,
+    apply_a1_caps: bool = True,
 ) -> None:
     passwords = [r["password"] for r in rows]
     total = len(passwords)
     if total == 0:
         return
 
+    dict_ranks = (
+        features.load_dict_ranks(_DEFAULT_DICT_RANKS_PATH)
+        if _DEFAULT_DICT_RANKS_PATH.exists()
+        else {"ranks": {}, "max_tok": 0}
+    )
+
     scores: list[int] = []
     t0 = time.perf_counter()
     printed_estimate = False
 
     if workers <= 1:
-        _init_oracle_worker(user_inputs)
+        _init_oracle_worker(user_inputs, dict_ranks, apply_a1_caps)
         for idx, pw in enumerate(passwords, start=1):
             scores.append(_oracle_label_worker(pw))
             if not printed_estimate and (idx == 2000 or idx == total):
@@ -304,7 +561,7 @@ def _oracle_label_all(
         with multiprocessing.Pool(
             processes=workers,
             initializer=_init_oracle_worker,
-            initargs=(user_inputs,),
+            initargs=(user_inputs, dict_ranks, apply_a1_caps),
         ) as pool:
             for idx, score in enumerate(
                 pool.imap(_oracle_label_worker, passwords, chunksize=chunksize), start=1
@@ -333,15 +590,15 @@ def _balance_tiers(
         by_tier[r["tier"]].append(r)
 
     dropped_count = 0
+    # Pass 1: cap any tier above 40% (leaves headroom under 45% after D3 leak filtering)
     while True:
         total = sum(len(by_tier[t]) for t in TIER_ORDER)
         if total == 0:
             break
-        over_tiers = [t for t in TIER_ORDER if len(by_tier[t]) > 0.45 * total]
+        over_tiers = [t for t in TIER_ORDER if len(by_tier[t]) > 0.40 * total]
         if not over_tiers:
             break
 
-        # Pick the most over-represented tier that still has non-synthetic_indic rows
         over_tiers.sort(key=lambda t: (-len(by_tier[t]), t))
         progressed = False
         for tier in over_tiers:
@@ -351,7 +608,7 @@ def _balance_tiers(
             if not removable:
                 continue
             other_total = total - len(tier_rows)
-            max_keep_total = int((0.45 * other_total) / 0.55)
+            max_keep_total = int((0.40 * other_total) / 0.60)
             keep_removable = max(0, max_keep_total - len(protected))
             if keep_removable < len(removable):
                 kept = protected + rng.sample(removable, keep_removable)
@@ -359,6 +616,35 @@ def _balance_tiers(
                 by_tier[tier] = kept
                 progressed = True
                 break
+        if not progressed:
+            break
+
+    # Pass 2: if any minority tier is below 10.8%, trim the largest removable tier down incrementally
+    while True:
+        total = sum(len(by_tier[t]) for t in TIER_ORDER)
+        if total == 0:
+            break
+        min_count = min(len(by_tier[t]) for t in TIER_ORDER)
+        if min_count >= 0.108 * total:
+            break
+        # Trim the single largest removable tier in small steps so no tier exceeds 43%
+        candidates = sorted(
+            [t for t in TIER_ORDER if len(by_tier[t]) > 0.25 * total],
+            key=lambda t: (-len(by_tier[t]), t),
+        )
+        progressed = False
+        for tier in candidates:
+            tier_rows = by_tier[tier]
+            protected = [r for r in tier_rows if r["source"] == "synthetic_indic"]
+            removable = [r for r in tier_rows if r["source"] != "synthetic_indic"]
+            if not removable:
+                continue
+            step = max(1, min(2000, len(removable), len(tier_rows) - int(0.25 * total)))
+            keep_n = len(removable) - step
+            by_tier[tier] = protected + rng.sample(removable, keep_n)
+            dropped_count += step
+            progressed = True
+            break
         if not progressed:
             break
 
@@ -569,6 +855,134 @@ def _run_self_checks(
     return all_ok
 
 
+def _load_sanity_exclusions(seen_passwords: set[str]) -> int:
+    """Exclude curated sanity_benchmark.csv passwords from train/val/test splits."""
+    if not _DEFAULT_SANITY_CSV.exists():
+        return 0
+    added = 0
+    with _DEFAULT_SANITY_CSV.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            pw = row.get("password")
+            if pw and pw not in seen_passwords:
+                seen_passwords.add(pw)
+                added += 1
+    return added
+
+
+def _generate_seen_indic_pattern_rows(
+    seen_tokens: list[str],
+    held_out_set: set[str],
+    min_held_len: int,
+    max_held_len: int,
+    seen_passwords: set[str],
+    rng: random.Random,
+    target_n: int = 10000,
+) -> list[dict[str, Any]]:
+    """Generate seen-only synthetic Indic pattern rows (DOBs, pure-alpha, leet+chunks, D4 passphrases)."""
+    if not seen_tokens or target_n <= 0:
+        return []
+    inv_leet: dict[str, list[str]] = {}
+    for lc, pc in features.LEET_MAP.items():
+        inv_leet.setdefault(pc, []).append(lc)
+    for k in inv_leet:
+        inv_leet[k].sort()
+
+    seps = ("", "@", "_", "!", "#", "-", ".")
+    long_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_+="
+    med_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$_-"
+    families = (
+        "pure_alpha",
+        "word_year",
+        "word_dob",
+        "word_leet_chunks",
+        "word_medium",
+        "word_strong_bridge",
+        "word_long_random",
+        "multiword_passphrase",
+    )
+    rows: list[dict[str, Any]] = []
+    attempts = 0
+    max_attempts = target_n * 20
+    while len(rows) < target_n and attempts < max_attempts:
+        fam = families[attempts % len(families)]
+        attempts += 1
+        tok = rng.choice(seen_tokens)
+        base = tok[0].upper() + tok[1:] if rng.random() < 0.6 else tok
+        sep = rng.choice(seps)
+
+        if fam == "pure_alpha":
+            if 6 <= len(tok) <= 14:
+                pw = base if rng.random() < 0.8 else tok.upper()
+            else:
+                tok2 = rng.choice(seen_tokens)
+                cand = (tok + tok2)[:14]
+                pw = cand[0].upper() + cand[1:] if rng.random() < 0.5 else cand
+        elif fam == "word_year":
+            pw = f"{base}{sep}{rng.randint(1965, 2026)}"
+        elif fam == "word_dob":
+            dd = f"{rng.randint(1, 28):02d}"
+            mm = f"{rng.randint(1, 12):02d}"
+            yyyy = f"{rng.randint(1960, 2022):04d}"
+            fmt = rng.random()
+            if fmt < 0.45:
+                dob = f"{dd}{mm}{yyyy}"
+            elif fmt < 0.70:
+                dob = f"{yyyy}{mm}{dd}"
+            elif fmt < 0.85:
+                dob = f"{dd}{mm}{yyyy[2:]}"
+            else:
+                dsep = rng.choice(("-", "/", "."))
+                dob = f"{dd}{dsep}{mm}{dsep}{yyyy}"
+            pw = f"{base}{sep}{dob}"
+        elif fam == "word_leet_chunks":
+            elig = [i for i, ch in enumerate(tok) if ch in inv_leet]
+            if elig:
+                k = min(len(elig), rng.randint(1, 3))
+                chosen = set(rng.sample(elig, k))
+                leeted = "".join(rng.choice(inv_leet[ch]) if i in chosen else ch for i, ch in enumerate(tok))
+            else:
+                leeted = tok
+            if rng.random() < 0.6 and "a" <= leeted[0] <= "z":
+                leeted = leeted[0].upper() + leeted[1:]
+            tail_kind = rng.random()
+            if tail_kind < 0.35:
+                d1, d2, d3 = rng.choice("0123456789"), rng.choice("0123456789"), rng.choice("0123456789")
+                tail = d1 * 4 + (d2 + d3) * 2
+            elif tail_kind < 0.70:
+                c = "".join(rng.choice("0123456789") for _ in range(rng.randint(2, 3)))
+                tail = c * rng.randint(2, 3)
+            else:
+                d1, d2 = rng.choice("0123456789"), rng.choice("0123456789")
+                tail = d1 * rng.randint(3, 5) + d2 * rng.randint(2, 4)
+            pw = f"{leeted}{sep or rng.choice(('@', '_', '!', '#'))}{tail}"
+        elif fam == "word_medium":
+            suf = "".join(rng.choice(med_chars) for _ in range(rng.randint(5, 8)))
+            pw = f"{base}{sep}{suf}"
+        elif fam == "word_strong_bridge":
+            # 4-5 mixed random chars after Indic stem or 9-10 char mixed random string (Strong tier bridge)
+            if rng.random() < 0.6:
+                bsep = rng.choice(("#", "!", "@", "_"))
+                suf = "".join(rng.choice(long_chars) for _ in range(rng.randint(4, 5)))
+                pw = f"{base[:8]}{bsep}{suf}"
+            else:
+                pw = "".join(rng.choice(long_chars) for _ in range(rng.randint(9, 10)))
+        elif fam == "word_long_random":
+            suf = "".join(rng.choice(long_chars) for _ in range(rng.randint(9, 16)))
+            pw = f"{base}{sep}{suf}"
+        else:
+            words = [rng.choice(seen_tokens) for _ in range(rng.randint(4, 5))]
+            psep = rng.choice(("-", "_", " ", "."))
+            pw = psep.join(words)
+
+        if _classify_clean(pw) is not None or pw in seen_passwords:
+            continue
+        if _contains_held_out(features.normalise_leet(pw), held_out_set, min_held_len, max_held_len):
+            continue
+        seen_passwords.add(pw)
+        rows.append({"password": pw, "source": "synthetic_indic"})
+    return rows
+
+
 def run_build(args: argparse.Namespace) -> int:
     t_start = time.perf_counter()
     raw_dir: Path = args.raw
@@ -607,6 +1021,9 @@ def run_build(args: argparse.Namespace) -> int:
         "tier_balance": 0,
     }
     seen_passwords: set[str] = set()
+    sanity_excluded = _load_sanity_exclusions(seen_passwords)
+    if sanity_excluded > 0:
+        print(f"Excluded {sanity_excluded} sanity_benchmark passwords before reading raw sources.")
     pools: dict[str, list[dict[str, Any]]] = {}
     dataset_sources: list[dict[str, Any]] = []
 
@@ -639,6 +1056,24 @@ def run_build(args: argparse.Namespace) -> int:
         )
 
     rng = random.Random(args.seed)
+    # Blend raw synthetic_indic_counterexamples (up to 15,000) with 10,000 pattern-rich seen Indic rows
+    raw_indic_pool = pools["synthetic_indic"]
+    kept_raw_indic = raw_indic_pool if len(raw_indic_pool) <= 15000 else rng.sample(raw_indic_pool, 15000)
+    extra_indic_rows = _generate_seen_indic_pattern_rows(
+        seen_tokens=sorted(seen_tokens),
+        held_out_set=held_out_set,
+        min_held_len=min_held_len,
+        max_held_len=max_held_len,
+        seen_passwords=seen_passwords,
+        rng=rng,
+        target_n=10000,
+    )
+    pools["synthetic_indic"] = kept_raw_indic + extra_indic_rows
+    print(
+        f"synthetic_indic pool: {len(kept_raw_indic)} raw + {len(extra_indic_rows)} expanded pattern rows "
+        f"= {len(pools['synthetic_indic'])} total"
+    )
+
     sampled_rows, sample_warnings = _sample_sources(pools, args.n, rng)
     for w in sample_warnings:
         print(f"WARNING: {w}")
@@ -701,7 +1136,9 @@ def run_build(args: argparse.Namespace) -> int:
     if not args.dry_run:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
         manifest.pop("_note", None)
-        manifest["schema_version"] = "1.0"
+        manifest["schema_version"] = "2.0"
+        manifest["revision"] = "v2-lexicon-expansion"
+        manifest["git_baseline_commit"] = GIT_BASELINE_COMMIT
         manifest["dataset_split_seed"] = args.seed
         manifest["lexicon_split_seed"] = shared_lex_data.get("split_seed")
         manifest["dataset_sources"] = dataset_sources

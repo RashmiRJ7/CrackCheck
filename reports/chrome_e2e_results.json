@@ -1,0 +1,117 @@
+{
+  "url": "http://127.0.0.1:55828/test_signup.html",
+  "panelCheck": {
+    "emailInjected": false,
+    "pwInjected": true,
+    "cfInjected": false
+  },
+  "observedResults": [
+    {
+      "pw": "Mekhala",
+      "tier": "Weak",
+      "band": "Guessability band: < 10^6 guesses",
+      "barsLit": 1,
+      "reasons": [
+        "Rule: Uses only alphabetic characters up to 14 characters representing a single pronounceable or dictionary word."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 99.9% | Processing: locally in this browser."
+    },
+    {
+      "pw": "Vidhyadeesh",
+      "tier": "Weak",
+      "band": "Guessability band: < 10^6 guesses",
+      "barsLit": 1,
+      "reasons": [
+        "Rule: Uses only alphabetic characters up to 14 characters representing a single pronounceable or dictionary word."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 100.0% | Processing: locally in this browser."
+    },
+    {
+      "pw": "Rohit@2010",
+      "tier": "Weak",
+      "band": "Guessability band: < 10^6 guesses",
+      "barsLit": 1,
+      "reasons": [
+        "Rule: Contains a single known Indian or common password word combined with a 4-digit calendar year.",
+        "Rule: Contains a known Indian or common password word followed only by a short or repeated numeric suffix.",
+        "Rule: Combines a single word stem with a 4-digit year and minimal extra randomness."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 99.9% | Processing: locally in this browser."
+    },
+    {
+      "pw": "@Rohit2010",
+      "tier": "Weak",
+      "band": "Guessability band: < 10^6 guesses",
+      "barsLit": 1,
+      "reasons": [
+        "Rule: Contains a single known Indian or common password word combined with a 4-digit calendar year.",
+        "Rule: Combines a single word stem with a 4-digit year and minimal extra randomness."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: Not shown because a rule downgraded the prediction. | Processing: locally in this browser."
+    },
+    {
+      "pw": "R0h1t@55558989",
+      "tier": "Moderate",
+      "band": "Guessability band: 10^6 - 10^8 guesses",
+      "barsLit": 2,
+      "reasons": [
+        "Rule: Uses a single word/leetspeak stem followed by repeated, chunked, sequential, or low-diversity digits.",
+        "Rule: Contains a long repeated-character run, keyboard walk, or sequential run with low extra entropy.",
+        "Model analysis: Structure features had an approximate influence: removing this group raised the model's predicted tier."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 96.6% | Processing: locally in this browser."
+    },
+    {
+      "pw": "Vikram!7777777",
+      "tier": "Weak",
+      "band": "Guessability band: < 10^6 guesses",
+      "barsLit": 1,
+      "reasons": [
+        "Rule: Uses a single word/leetspeak stem followed by repeated, chunked, sequential, or low-diversity digits.",
+        "Model analysis: RepeatsSequences features had an approximate influence: removing this group raised the model's predicted tier.",
+        "Model analysis: Structure features had an approximate influence: removing this group raised the model's predicted tier."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 95.3% | Processing: locally in this browser."
+    },
+    {
+      "pw": "K@v1t@_123456",
+      "tier": "Moderate",
+      "band": "Guessability band: 10^6 - 10^8 guesses",
+      "barsLit": 2,
+      "reasons": [
+        "Rule: Uses a single word/leetspeak stem followed by repeated, chunked, sequential, or low-diversity digits.",
+        "Model analysis: CharClasses features had an approximate influence: removing this group lowered the model's predicted tier.",
+        "Model analysis: YearsSuffix features had an approximate influence: removing this group lowered the model's predicted tier.",
+        "Model analysis: Structure features had an approximate influence: removing this group raised the model's predicted tier."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 81.8% | Processing: locally in this browser."
+    },
+    {
+      "pw": "Mekhala_8xQ!4kZ9#mP2",
+      "tier": "Very Strong",
+      "band": "Guessability band: >= 10^10 guesses",
+      "barsLit": 4,
+      "reasons": [
+        "Model analysis: Length features had an approximate influence: removing this group lowered the model's predicted tier."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 100.0% | Processing: locally in this browser."
+    },
+    {
+      "pw": "mango.river.temple",
+      "tier": "Very Strong",
+      "band": "Guessability band: >= 10^10 guesses",
+      "barsLit": 4,
+      "reasons": [
+        "Model analysis: Length features had an approximate influence: removing this group lowered the model's predicted tier."
+      ],
+      "tech": "Model: XGBoost · 38 features · 13 feature groups | Model confidence: 99.8% | Processing: locally in this browser."
+    }
+  ],
+  "toggleUi": {
+    "inputType": "text",
+    "tier": "Weak"
+  },
+  "externalReqs": [],
+  "consoleErrors": [],
+  "popupText": "CrackCheck\n\nLocal password strength estimation for signup and reset forms.\n\nCrackCheck is ready. Visit a signup or password-reset form to test it.\n\nPrivacy: Passwords are processed in your browser. This extension does not intentionally send or store passwords.\n\nModel and feature assets are loaded only when a supported password field is used."
+}

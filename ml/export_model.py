@@ -36,8 +36,11 @@ BOOLEAN_FLAG_FEATURES: frozenset[str] = frozenset(
         "has_year_anywhere",
         "word_plus_suffix",
         "capitalised_first_only",
+        "norm_word_plus_suffix",
+        "is_alpha_only",
         "has_indic_token",
         "has_common_token",
+        "has_dob_pattern",
     }
 )
 
@@ -62,8 +65,15 @@ def fmt_f32(val: float) -> float:
     return float(f"{float(np.float32(val)):.9g}")
 
 
-def train_xgb_08(X_train: np.ndarray, y_train: np.ndarray) -> XGBClassifier:
-    model = XGBClassifier(**XGB_08_PARAMS)
+def train_xgb_08(
+    X_train: np.ndarray, y_train: np.ndarray, params: dict[str, Any] | None = None
+) -> XGBClassifier:
+    resolved = dict(XGB_08_PARAMS)
+    if params:
+        for k, v in params.items():
+            if k in resolved:
+                resolved[k] = v
+    model = XGBClassifier(**resolved)
     model.fit(X_train, y_train)
     return model
 
@@ -92,6 +102,7 @@ def build_xgb_model_dict(
     val_macro_f1: float,
     aug_meta: dict[str, Any] | None = None,
     golden_cases_count: int = 300,
+    xgb_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serialize XGBClassifier via save_model(format='json') using exact float32 precision."""
     with tempfile.TemporaryDirectory() as td:
@@ -149,7 +160,7 @@ def build_xgb_model_dict(
             "seed": 42,
             "features_spec_version": features.FEATURE_SPEC_VERSION,
             "params": {
-                k: XGB_08_PARAMS[k]
+                k: (xgb_params[k] if xgb_params and k in xgb_params else XGB_08_PARAMS[k])
                 for k in (
                     "n_estimators",
                     "max_depth",
@@ -237,22 +248,29 @@ def run_export(args: argparse.Namespace) -> int:
     summary_path: Path = args.summary
     expected_val_f1: float | None = None
     strength: str | None = args.strength
+    chosen_params: dict[str, Any] | None = None
     if summary_path.exists():
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        if strength is None:
-            strength = summary["selection_rule"]["chosen_strength"]
-        expected_val_f1 = float(summary["results"][strength]["val_all"]["macro_f1"])
+        tuning_winner = (summary.get("hyperparam_tuning") or {}).get("winner")
+        if tuning_winner and args.strength is None:
+            strength = str(tuning_winner["strength"])
+            chosen_params = dict(tuning_winner["params"])
+            expected_val_f1 = float(tuning_winner["val_all"]["macro_f1"])
+        else:
+            if strength is None:
+                strength = summary["selection_rule"]["chosen_strength"]
+            expected_val_f1 = float(summary["results"][strength]["val_all"]["macro_f1"])
     if strength is None:
         strength = "2x"
 
     X_train_aug, y_train_aug, aug_meta = train_final.get_augmented_train_arrays(
         strength, cache_dir=args.cache_dir, seed=42
     )
-    model = train_xgb_08(X_train_aug, y_train_aug)
+    model = train_xgb_08(X_train_aug, y_train_aug, params=chosen_params)
     val_lib_probs = model.predict_proba(X_val)
     val_lib_pred = np.argmax(val_lib_probs, axis=1)
     val_f1 = float(f1_score(y_val, val_lib_pred, labels=[0, 1, 2, 3], average="macro", zero_division=0))
-    print(f"Retrained XGB_08 ({strength} aug, n={len(y_train_aug)}): val macro-F1 = {val_f1:.6f}")
+    print(f"Retrained XGBoost ({strength} aug, n={len(y_train_aug)}, params={chosen_params or XGB_08_PARAMS}): val macro-F1 = {val_f1:.6f}")
 
     if expected_val_f1 is not None and abs(val_f1 - expected_val_f1) > VAL_F1_TOLERANCE:
         print(
@@ -263,7 +281,7 @@ def run_export(args: argparse.Namespace) -> int:
         return 1
 
     model_dict = build_xgb_model_dict(
-        model, X_train_orig, cache["meta"], val_f1, aug_meta=aug_meta
+        model, X_train_orig, cache["meta"], val_f1, aug_meta=aug_meta, xgb_params=chosen_params
     )
 
     # Full-val agreement check (pure-Python exported predictor vs live XGBoost library)

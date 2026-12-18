@@ -21,20 +21,28 @@ CrackCheck/
 │   ├── lexicon_full.json      # 100% Indic tokens — OFFLINE LABELLING & TEST-GEN ONLY
 │   └── test_manifest.json     # Committed frozen test-set seeds, split seed, and SHA256 hashes
 ├── ml/                        # Flat Python modules (one file per job)
-│   ├── build_dataset.py       # Member 1: sample, dedupe, leak filter, oracle labelling, seeded splits
-│   ├── make_indic_testset.py  # Member 1: synthetic Indic test sets (seen/held-out) + suffix counter-examples
-│   ├── features.py            # Member 2: Python feature extractor (mirrors extension/lib/features.js)
-│   ├── train.py               # Member 2: train/tune LR, DT, RF, XGBoost on val, export model.json & golden tests
-│   ├── baselines.py           # Member 3: rule-based baseline + plain zxcvbn baseline
+│   ├── split_lexicon.py       # Member 1: 70/30 seeded split of data/lexicon_full.json -> shared/lexicon.json
+│   ├── build_dataset.py       # Member 1: sample, dedupe, leak filter, A1 oracle labelling, seeded splits
+│   ├── make_indic_testset.py  # Member 1: synthetic Indic test sets (seen/held-out) + D4 counter-examples
+│   ├── build_feature_data.py  # Member 2: build cleaned shared/dict_ranks.json & shared/indic_trigrams.json
+│   ├── features.py            # Member 2: 38-feature extractor (mirrors extension/lib/features.js, float32 parity)
+│   ├── cache_features.py      # Member 2: precompute X_train/X_val float32 cache in data/processed/cache/
+│   ├── train_models.py        # Member 2: train/tune LR, DT, RF, XGBoost on val within D11 complexity caps
+│   ├── train_final.py         # Member 2: sweep 0x-3x token-dropout augmentation & D11 XGBoost tuning
+│   ├── export_model.py        # Member 2: export winning XGBoost model to shared/model.json (< 3 MB, 9 sig figs)
+│   ├── make_golden_tests.py   # Member 2: generate ~300+ Python/JS parity cases in shared/golden_tests.json
+│   ├── baselines.py           # Member 3: character-class rule-based baseline + plain zxcvbn baseline
 │   ├── hybrid.py              # Member 3: rules + downgrade-only min(ML_tier, rule_cap) logic
-│   ├── evaluate.py            # Member 3: UOR, macro-F1, P/R, confusion matrix, over-conservative rate, test eval
-│   ├── explain.py             # Member 3: offline global SHAP plots (2-5k sample) -> reports/
+│   ├── evaluate.py            # Member 3: UOR, macro-F1, P/R, confusion matrix, OCR, one-shot frozen eval
+│   ├── explain.py             # Member 3: offline global SHAP plots (3k val sample) -> reports/
 │   └── dashboard.py           # Member 3: optional Streamlit offline evaluation dashboard (cut-line #1)
 ├── shared/                    # Single source of truth JSONs read by BOTH Python and the extension
-│   ├── rules.json             # Member 3: deterministic downgrade rules
-│   ├── lexicon.json           # Member 1: 70% seeded Indic lexicon (ONLY lexicon visible to model/ext)
-│   ├── model.json             # Member 2: exported winning ML model (< 3 MB)
-│   └── golden_tests.json      # Member 2: ~300 Python/JS parity test cases
+│   ├── rules.json             # Member 3: deterministic downgrade-only rules (schema v1.1.0)
+│   ├── lexicon.json           # Member 1: 70% seeded Indic lexicon + common_tokens (ONLY lexicon in ext/model)
+│   ├── dict_ranks.json        # Member 2: held-out-stripped [a-z]{3,} rank lookup
+│   ├── indic_trigrams.json    # Member 2: Indic vs background trigram LLR lookup
+│   ├── model.json             # Member 2: exported winning ML model (1.103 MB)
+│   └── golden_tests.json      # Member 2: 311 Python/JS parity test cases
 ├── extension/                 # Chrome Manifest V3 extension (plain JavaScript, no React)
 │   ├── manifest.json          # Member 4: MV3 manifest (content_scripts all_frames, web_accessible_resources)
 │   ├── content.js             # Member 4: field detection, Shadow DOM overlay, MutationObserver, lazy-load
@@ -67,7 +75,7 @@ CrackCheck/
 | Synthetic Indic test set & suffix counter-examples | [`ml/make_indic_testset.py`](ml/make_indic_testset.py) |
 | Feature extraction (Python / JS parity) | [`ml/features.py`](ml/features.py) + [`extension/lib/features.js`](extension/lib/features.js) |
 | Deterministic downgrade rules | [`shared/rules.json`](shared/rules.json) (`ml/hybrid.py`, `extension/lib/rules.js`) |
-| Exported winning ML model | [`shared/model.json`](shared/model.json) (trained by [`ml/train.py`](ml/train.py), run by [`extension/lib/model.js`](extension/lib/model.js)) |
+| Exported winning ML model | [`shared/model.json`](shared/model.json) (trained by [`ml/train_final.py`](ml/train_final.py), exported by [`ml/export_model.py`](ml/export_model.py), run by [`extension/lib/model.js`](extension/lib/model.js)) |
 | UOR, macro-F1 & frozen test evaluation | [`ml/evaluate.py`](ml/evaluate.py) + [`data/test_manifest.json`](data/test_manifest.json) |
 | Offline global SHAP plots | [`ml/explain.py`](ml/explain.py) -> `reports/` |
 | Chrome extension UI & DOM injection | [`extension/content.js`](extension/content.js), [`extension/popup.html`](extension/popup.html), [`extension/popup.js`](extension/popup.js) |
@@ -90,13 +98,61 @@ CrackCheck/
 
 ---
 
-## Quick Start *(to be filled once implementation lands)*
+## Quick Start & Reproducibility
 
-- **Python environment setup:** *to be filled* (`python -m venv .venv` + `pip install -r requirements.txt`)
-- **Build dataset & splits:** *to be filled* (`python ml/build_dataset.py` + `python ml/make_indic_testset.py`)
-- **Train models & export winner:** *to be filled* (`python ml/train.py`)
-- **Sync shared JSONs into extension:** *to be filled* (`node extension/sync_shared.js`)
-- **Load unpacked extension:** *to be filled* (`chrome://extensions` -> Load unpacked -> select `extension/`)
+1. **Python environment setup:**
+   ```powershell
+   python -m venv .venv-ml
+   .\.venv-ml\Scripts\pip.exe install -r requirements.txt
+   $env:PYTHONPATH = "."
+   ```
+2. **Split lexicon & rebuild dataset splits (`data/lexicon_full.json` -> `shared/lexicon.json`, `data/processed/`):**
+   ```powershell
+   .\.venv-ml\Scripts\python.exe ml/split_lexicon.py --force
+   .\.venv-ml\Scripts\python.exe ml/build_dataset.py --n 200000 --seed 42 --force
+   .\.venv-ml\Scripts\python.exe ml/make_indic_testset.py --n-per-set 3000 --seed 42 --force
+   .\.venv-ml\Scripts\python.exe ml/make_general_testset_v2.py --force
+   .\.venv-ml\Scripts\python.exe ml/make_indic_testset_v2.py --force
+   .\.venv-ml\Scripts\python.exe ml/make_indic_testset_v3.py --force
+   ```
+3. **Build feature lookup assets, cache features, train/export model, & regenerate parity tests:**
+   ```powershell
+   .\.venv-ml\Scripts\python.exe ml/build_feature_data.py --force
+   .\.venv-ml\Scripts\python.exe ml/cache_features.py --force
+   .\.venv-ml\Scripts\python.exe ml/train_models.py
+   .\.venv-ml\Scripts\python.exe ml/train_final.py --force-aug
+   .\.venv-ml\Scripts\python.exe ml/export_model.py --force
+   .\.venv-ml\Scripts\python.exe ml/make_golden_tests.py
+   ```
+4. **Sync shared assets & verify parity / leakage / frozen splits:**
+   ```powershell
+   node extension/sync_shared.js
+   .\.venv-ml\Scripts\python.exe -m pytest tests/test_no_leakage.py tests/test_frozen_split.py tests/test_golden_parity.py tests/test_features.py -v
+   node tests/js_model_parity_check.js
+   ```
+5. **Run frozen test evaluation & global SHAP explainability:**
+   ```powershell
+   .\.venv-ml\Scripts\python.exe ml/evaluate.py
+   .\.venv-ml\Scripts\python.exe ml/explain.py --n-sample 3000 --seed 42
+   ```
+6. **Load unpacked Chrome extension:** Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select [`extension/`](extension/). Test locally by opening [`extension/test_signup.html`](extension/test_signup.html).
+
+---
+
+## Final Frozen Evaluation Summary (`v1.2`, 38 Features + Hybrid Rules)
+
+| Split (`n`) | Plain `zxcvbn` F1 / UOR | ML-Only F1 / UOR / OCR | Hybrid F1 / UOR / OCR |
+| :--- | :--- | :--- | :--- |
+| `test_general` (`12,088`) *(no UOR-win claim per D5)* | `0.8175` / `27.39%` | `0.9433` / `0.73%` / `0.93%` | `0.9396` / `0.62%` / `1.03%` |
+| `test_general_v2` (`18,725`) *(no UOR-win claim per D5)* | `0.7964` / `39.38%` | `0.9324` / `1.26%` / `2.38%` | `0.9274` / `1.11%` / `2.55%` |
+| `test_freq_weak` (`2,000`, 100% Weak) | `100.0% Weak` / `0.00%` | `99.10% Weak` / `0.30%` | `99.10% Weak` / `0.30%` |
+| `test_indic_seen` (`3,000`, 70% seen lexicon) | `0.2712` / `75.60%` | `0.8772` / `1.33%` / `5.00%` | `0.8724` / **`1.07%`** / `5.20%` |
+| `test_indic_heldout` (`3,000`, 30% held-out) | `0.2358` / `77.73%` | `0.7547` / `11.73%` / `1.53%` | `0.7534` / **`10.67%`** / `1.53%` |
+| `test_indic_heldout_v2` (`3,000`, 30% held-out) | `0.2491` / `78.40%` | `0.7564` / `11.33%` / `1.53%` | `0.7523` / **`10.93%`** / `1.53%` |
+| `test_indic_heldout_v3` (`3,000`, reserve held-out) | `0.2350` / `79.60%` | `0.7589` / `10.40%` / `1.60%` | `0.7569` / **`9.60%`** / `1.60%` |
+
+- **D4 & Passphrase Protection:** `0` rule downgrades and `0.00%` OCR across all `1,353` frozen `word_long_random_suffix` + `multiword_passphrase` rows and all `42` `Strong`/`Very Strong` rows in `data/processed/sanity_benchmark.csv`.
+- **Mandatory Disclosures:** Ground truth combines `zxcvbn(..., user_inputs=lexicon_full)` with Amendment `A1` weak-pattern policy caps (it is not empirical GPU hash-cracking data). Held-out Indic templates are author-defined, non-ASCII inputs (`outside 0x20–0x7E`) are sanitized to `"?"` as out of domain, and `dict_ranks.json` shares cleaned `zxcvbn` word frequency coverage on general passwords. Full details in [`docs/09-report-and-qa.md`](docs/09-report-and-qa.md) and [`reports/frozen_eval_summary.md`](reports/frozen_eval_summary.md).
 
 ---
 

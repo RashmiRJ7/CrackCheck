@@ -93,20 +93,20 @@ def _ref_longest_keyboard_walk(raw: str) -> float:
 
 
 def test_structure_and_invariants(tmp_path: Path) -> None:
-    assert len(features.FEATURE_NAMES) == 30
-    assert len(set(features.FEATURE_NAMES)) == 30
-    assert len(features.FEATURE_GROUPS) == 12
+    assert len(features.FEATURE_NAMES) == 38
+    assert len(set(features.FEATURE_NAMES)) == 38
+    assert len(features.FEATURE_GROUPS) == 13
 
     covered: list[int] = []
     for group_name, indices in features.FEATURE_GROUPS.items():
         assert len(indices) >= 1, group_name
         assert indices == list(range(indices[0], indices[-1] + 1)), f"{group_name} not contiguous"
         covered.extend(indices)
-    assert covered == list(range(30))
+    assert covered == list(range(38))
 
     vec1 = _extract("Belagavi@2005")
     vec2 = _extract("Belagavi@2005")
-    assert len(vec1) == 30
+    assert len(vec1) == 38
     assert vec1 == vec2
     for val in vec1:
         assert isinstance(val, float)
@@ -155,7 +155,7 @@ def test_structure_and_invariants(tmp_path: Path) -> None:
 
 
 def test_edge_inputs() -> None:
-    assert _extract("") == [0.0] * 30
+    assert _extract("") == [0.0] * 38
 
     single = _extract("a")
     assert single[IDX["length"]] == 1.0
@@ -453,4 +453,47 @@ def test_dict_frequency_and_name_likeness_hand_checked() -> None:
     v_tie = features.extract("bela-xxxx", lexicon=FIXTURE_LEXICON, dict_ranks=custom_dict, indic_trigrams=custom_trig)
     assert v_tie[IDX["longest_alpha_run_len"]] == 4.0
     assert v_tie[IDX["indic_trigram_llr"]] == pytest.approx(0.5625, abs=1e-6)
+
+
+def test_v12_new_features_and_failure_cases() -> None:
+    """Verify v1.2 features and diagnosed failure-case signals."""
+    v_mekhala = features.extract("Mekhala")
+    assert v_mekhala[IDX["is_alpha_only"]] == 1.0
+    assert v_mekhala[IDX["n_class_transitions"]] == pytest.approx(float(np.float32(1.0 / 6.0)), abs=1e-6)
+    assert v_mekhala[IDX["pronounceability_cv_ratio"]] > 0.7
+
+    v_vid = features.extract("Vidhyadeesh")
+    assert v_vid[IDX["is_alpha_only"]] == 1.0
+    assert v_vid[IDX["indic_trigram_max_window_llr"]] >= v_vid[IDX["indic_trigram_llr"]]
+
+    v_rohit = features.extract("Rohit@2010")
+    assert v_rohit[IDX["has_indic_token"]] == 1.0
+    assert v_rohit[IDX["norm_word_plus_suffix"]] == 1.0
+    assert v_rohit[IDX["ends_with_year"]] == 1.0
+    assert v_rohit[IDX["dict_best_log10_rank"]] <= float(np.float32(math.log10(500))) + 1e-6
+    assert v_rohit[IDX["est_log10_guesses"]] < 7.5
+
+    v_leet = features.extract("R0h1t@55558989")
+    assert v_leet[IDX["word_plus_suffix"]] == 0.0
+    assert v_leet[IDX["norm_word_plus_suffix"]] == 1.0
+    assert v_leet[IDX["max_repeat_run"]] == 4.0
+    assert v_leet[IDX["max_chunk_repeat"]] == 4.0
+    assert v_leet[IDX["digit_unique_ratio"]] == pytest.approx(0.5, abs=1e-6)
+    assert v_leet[IDX["is_alpha_only"]] == 0.0
+    assert _extract("abc55558989")[IDX["digit_unique_ratio"]] == pytest.approx(0.375, abs=1e-6)
+
+    for dob_pw in ("Ananya@15081999", "19990815abc", "Priya_150899", "15-08-99", "15/08/1999", "1999.08.15"):
+        assert _extract(dob_pw)[IDX["has_dob_pattern"]] == 1.0, dob_pw
+    for non_dob in ("123456789", "31021999", "999999", "ab1234"):
+        assert _extract(non_dob)[IDX["has_dob_pattern"]] == 0.0, non_dob
+
+    assert _extract("123123")[IDX["max_chunk_repeat"]] == 6.0
+    assert _extract("abab")[IDX["max_chunk_repeat"]] == 4.0
+    assert _extract("abcd")[IDX["max_chunk_repeat"]] == 0.0
+
+    v_strong = _extract("K9#mP2$xQ7!vR4")
+    assert v_strong[IDX["is_alpha_only"]] == 0.0
+    assert v_strong[IDX["norm_word_plus_suffix"]] == 0.0
+    assert v_strong[IDX["n_class_transitions"]] > 0.75
+    assert v_strong[IDX["has_dob_pattern"]] == 0.0
 

@@ -29,8 +29,8 @@ The final dataset composition is locked within **30 minutes** of the Day 1 Align
   - Strictly excluded from `shared/lexicon.json` and `shared/rules.json`.
   - The split PRNG seed is recorded in `data/test_manifest.json`.
 
-### Ground-Truth Oracle (D1)
-Every sample across train, validation, and test is labelled identically in `ml/build_dataset.py` by calling Python `zxcvbn(password, user_inputs=lexicon_full_tokens)`:
+### Ground-Truth Oracle & Policy Caps (D1, Amendment A1)
+Every sample across train, validation, and test is labelled deterministically in `ml/build_dataset.py` using Python `zxcvbn(password, user_inputs=lexicon_full_tokens)` as the base oracle, **followed by targeted weak-pattern policy caps** (Amendment A1):
 
 | Oracle `zxcvbn` Score | Assigned Tier | Guessability Band |
 | :--- | :--- | :--- |
@@ -39,7 +39,13 @@ Every sample across train, validation, and test is labelled identically in `ml/b
 | `3` | `Strong` | `10^8` to `< 10^10` guesses |
 | `4` | `Very Strong` | `>= 10^10` guesses |
 
-**Why not plain `zxcvbn`?** Plain `zxcvbn` is English-centric and serves as our **comparison baseline** (`ml/baselines.py`). Using plain `zxcvbn` for labels would teach our ML model to repeat `zxcvbn`'s regional blind spot.
+**Policy-Capped Weak Patterns (A1):**
+- Single-token pure-alphabetic passwords (`n_digit == 0` and `n_symbol == 0`, no multi-word separator, `length <= 14`) -> capped at `Weak`.
+- Known `INDIC` (`lexicon_full.json`), `COMMON`, or dictionary stem + optional separator + year (`1900–2099`), DOB (`DDMMYYYY`/`YYYYMMDD`/`DDMMYY`), or short numeric suffix (`<= 4` digits) -> capped at `Weak`.
+- Leeted `INDIC`/name-like stem + separator + repeated, chunk-repeated, or low-diversity digits -> capped at `Moderate` (or `Weak` when `length <= 11` or pure repeat/sequence/year/DOB tail).
+- **D4 Protection:** Indic/dictionary words followed by a sufficiently long high-entropy random suffix (`>= 9` mixed random chars) and genuine multi-word Diceware passphrases are **never** capped by policy rules.
+
+**Why not plain `zxcvbn`?** Plain `zxcvbn` is English-centric and serves as our **comparison baseline** (`ml/baselines.py`). Using plain `zxcvbn` for labels would teach our ML model to repeat `zxcvbn`'s regional blind spot, and raw `zxcvbn` alone also over-scores `Name@Year` and `LeetedName@RepeatedDigits` structures.
 
 ---
 
@@ -65,11 +71,12 @@ Every sample across train, validation, and test is labelled identically in `ml/b
 | **Test (b2): Synthetic Indic — Held-Out Tokens** | Headline UOR proving generalization beyond memorized dictionary words | Built exclusively from the 30% held-out tokens never seen by features, rules, or model. |
 | **Test (c): Weak-by-Frequency (Optional)** | Independent check against top-ranked real leak passwords | High-frequency passwords from frequency-ordered list; strictly excluded from train/val via the split. |
 
-### Frozen Test Set Protocol (D6)
+### Frozen Test Set Protocol & Git-Tracked In-Place Revisions (D6, Amendment A2)
 1. Commit test split seeds + SHA256 file hashes in `data/test_manifest.json` on **Day 1 evening**.
 2. Evaluation script (`ml/evaluate.py` / `tests/test_frozen_split.py`) verifies the SHA256 hashes on startup and aborts on mismatch.
-3. Frozen test sets are **NEVER** used for training, tuning, or threshold picking.
-4. Once the Day 2 afternoon JS golden-test parity gate passes (`tests/golden_parity.test.js`), Member 3 runs `ml/evaluate.py` on the frozen test sets **ONCE** per reported model (`rule-based`, `plain zxcvbn`, `ML winner`, `hybrid`). Any unexpected results are reported honestly—never silently tuned and re-run.
+3. Frozen test sets are **NEVER** used for training, tuning, or threshold picking. Feature selection (including Phase 4/v2 candidate feature ablation per Amendment A3) is performed strictly on `val.csv` and a small, non-training **Curated Sanity Benchmark** (`60–100` hand-verified cases).
+4. **In-Place Revision Protocol (Amendment A2):** When expanding `data/lexicon_full.json`, do **not** create permanent duplicate `v1`/`v2` datasets or scripts. Record the pre-revision Git baseline commit (`3eedabdecdffb15d3451a5c87d12eb4bcc2f41e3` on `main`, which preserves prior evaluation results and prior test-set hashes), update existing splits/test sets and `data/test_manifest.json` in place, and verify `tests/test_frozen_split.py` and `tests/test_no_leakage.py` before running final evaluation.
+5. Once the JS golden-test parity gate passes (`tests/golden_parity.test.js`), Member 3 runs `ml/evaluate.py` on the frozen test sets **ONCE** per reported model (`rule-based`, `plain zxcvbn`, `ML winner`, `hybrid`). Any unexpected results are reported honestly—never silently tuned and re-run.
 
 ---
 
@@ -96,7 +103,7 @@ $$\text{UOR} = \frac{\text{Weak passwords rated Strong}}{\text{Total genuine Wea
 ## 6. Mandatory Report Disclosure Requirements
 
 Per [09-report-and-qa.md](09-report-and-qa.md), all evaluation tables and the final report MUST disclose:
-1. Exactly how the synthetic Indic test set was constructed (templates, token split seed, oracle labelling).
-2. That ground truth is oracle-derived (`zxcvbn` with `data/lexicon_full.json`), measuring agreement with an Indic-aware `zxcvbn` attacker model rather than real-world cracking logs.
+1. Exactly how the synthetic Indic test set was constructed (templates, token split seed, oracle labelling + Amendment A1 weak-pattern policy caps).
+2. That ground truth combines `zxcvbn` with `data/lexicon_full.json` and deterministic weak-pattern policy caps, measuring agreement with an Indic-aware attacker policy rather than real-world GPU cracking logs.
 3. Why plain `zxcvbn` vs. our model on the General Test Set is reported for macro-F1/agreement only (non-circularity discipline).
-4. Lexicon size limits and transliteration spelling variations (e.g., `namaskara` vs `namaskaraa` / `namaskar`).
+4. Lexicon size limits, transliteration spelling variations (e.g., `namaskara` vs `namaskaraa` / `namaskar`), and the recorded Git baseline commit (`3eedabdecdffb15d3451a5c87d12eb4bcc2f41e3`) for any lexicon-expansion dataset revision.

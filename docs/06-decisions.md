@@ -135,3 +135,32 @@ This table reconciles earlier Phase 1 presentation slides with the frozen Phase 
 ### Amendment to D17 (Phase 3 — 30-Feature Contract & Cleaned Feature Artifacts)
 - **Change:** Expand the canonical feature vector from `24` features (`10` groups) to `30` features (`12` groups), adding `DictFrequency` (`dict_best_log10_rank`, `dict_char_coverage`, `est_log10_guesses`, `uncovered_bruteforce_bits`) and `IndicNameLikeness` (`indic_trigram_llr`, `longest_alpha_run_len`), backed by `shared/dict_ranks.json` (`505.9 KB` gz) and `shared/indic_trigrams.json` (`19.4 KB` gz). Model family (`XGB_08`), D11 complexity caps (`max_depth <= 12`, `n_estimators <= 60`), JSON-only export, and all non-feature scope boundaries remain frozen.
 - **Consequences:** Feature cache, `ml/export_model.py`, `shared/model.json`, `shared/golden_tests.json`, and Python/JS parity suites expand to `30` features and `12` groups while retaining strict `Math.fround()` IEEE-754 float32 parity.
+
+---
+
+## Phase 4 Accuracy & Retraining Amendments (v2 Revision)
+
+### Amendment A1 (Amending D1 — Policy-Capped Ground Truth Alongside `zxcvbn` Oracle)
+- **Change:** Retain `zxcvbn(password, user_inputs=lexicon_full)` as the base guessability oracle in `ml/build_dataset.py`, **plus** deterministic labelling policy caps for unambiguous weak patterns that plain `zxcvbn` over-scores (e.g., `Mekhala`, `Vidhyadeesh`, `Rohit@2010`, `R0h1t@55558989`):
+  - Single-token pure-alphabetic passwords (`n_digit == 0` and `n_symbol == 0`, no multi-word separator, `length <= 14`) -> cap at **`Weak`**.
+  - Known `INDIC`, `COMMON`, or dictionary stem + optional separator + 4-digit year (`1900–2099`), DOB (`DDMMYYYY`/`YYYYMMDD`/`DDMMYY`), or short numeric suffix (`<= 4` digits) -> cap at **`Weak`**.
+  - Leeted `INDIC`/name-like stem + separator + repeated, chunk-repeated, or low-diversity digits -> cap at **`Moderate`** (or **`Weak`** when `length <= 11` or the numeric tail is a pure repeat, sequence, year, or DOB).
+- **Guardrail (D4 Protection):** Policy caps **must NOT** be overly broad. Passwords containing an Indic or dictionary word followed by a sufficiently long high-entropy random suffix (`>= 9` mixed random chars / high uncovered entropy) and genuine multi-word Diceware passphrases remain uncapped (`Strong` / `Very Strong`).
+- **Consequences:** Training/validation ground truth distinguishes weak name-based patterns from genuinely strong passphrases; [docs/09-report-and-qa.md](09-report-and-qa.md) must disclose that labels combine the `lexicon_full`-informed `zxcvbn` oracle with deterministic weak-pattern policy caps.
+
+### Amendment A2 (Amending D2 & D6 — Expanded Indic Lexicon & Git-History In-Place Revision)
+- **Change:** Expand `data/lexicon_full.json` from `869` `[a-z]{4,}` tokens to a comprehensive Indian names, cities, and regional transliterated vocabulary, re-run the 70/30 seeded split (`shared/lexicon.json`), and regenerate `shared/dict_ranks.json`, `shared/indic_trigrams.json`, dataset splits, and frozen test sets **in place** in their existing file paths.
+- **Git Baseline & Anti-Duplication Rule:** Do **not** create permanent duplicate `v1`/`v2` datasets or scripts. Use Git history as the authoritative baseline:
+  - **Baseline Git Commit (`main`):** `3eedabdecdffb15d3451a5c87d12eb4bcc2f41e3`
+  - Prior evaluation outputs (`reproducibility/final_eval_results.json`, `reproducibility/frozen_results.json`, `reproducibility/rules_prototype/phase5_eval_results.json`) and prior test-set SHA256 hashes remain preserved and recoverable from this Git commit.
+  - Record the new revision metadata, `git_baseline_commit`, and updated SHA256 hashes in `data/test_manifest.json`.
+- **Consequences:** Preserves a clean flat repository layout while maintaining full scientific traceability and `tests/test_no_leakage.py` 0-held-out-leakage guarantees.
+
+### Amendment A3 (Amending D17 — Candidate Feature Spec v1.2 Subject to Validation Ablation)
+- **Change:** Define **Feature Spec v1.2** in [docs/08-contracts.md](08-contracts.md) as a **candidate specification** (`39` features across `13` groups), adding lexicon-aware rank/guess estimation, leet-aware `norm_word_plus_suffix`, and structural/numeric/phonetic signals (`is_alpha_only`, `alpha_stem_coverage`, `n_class_transitions`, `has_dob_pattern`, `digit_unique_ratio`, `max_chunk_repeat`, `indic_trigram_max_window_llr`, `pronounceability_cv_ratio`).
+- **Validation Gate:** Every candidate fix and new feature **must** be validated through **ablation testing on `val.csv`** (macro-F1, UOR, OCR, and curated sanity checks). Any feature that does not improve or hurts validation performance will be pruned before locking the exported feature list in `shared/model.json`.
+- **Consequences:** Prevents feature bloat while preserving strict IEEE-754 `float32` / `Math.fround()` Python/JS parity and `shared/golden_tests.json` verification.
+
+### Amendment A4 (Confirming D10 & D11 — Downgrade-Only Hybrid Rules & JS/Python Contract)
+- **Change:** Confirm `shared/rules.json` remains strictly **downgrade-only** (`final_tier = min(ML_tier, rule_cap)`, `confidence = null` on downgrade), avoids overly broad downgrades on D4 long-random-suffix counter-examples, and is evaluated identically by `ml/hybrid.py` and `extension/lib/rules.js` + `extension/lib/analyze.js` (using integer `ruleCapIndex` `0..3` and flat `{ source: "rule", text }` reasons). Model caps (`max_depth <= 12`, `n_estimators <= 60`, `shared/model.json < 3 MB`) remain unchanged.
+- **Consequences:** Eliminates the JS `ruleCap` type mismatch and activates deterministic protection in both offline Python evaluation and the live Chrome extension.

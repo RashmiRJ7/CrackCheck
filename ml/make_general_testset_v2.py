@@ -74,10 +74,14 @@ def run_build_v2(args: argparse.Namespace) -> int:
         )
         return 1
 
-    # Protect all 6 existing CSVs
+    # Protect all 6 existing CSVs (+ sanity_benchmark.csv if present)
     existing_paths = [out_dir / n for n in EXISTING_V1_CSVS]
     before_hashes = {n: build_dataset._sha256_file(out_dir / n) for n in EXISTING_V1_CSVS}
-    forbidden = _load_passwords_set(existing_paths)
+    forb_paths = list(existing_paths)
+    sanity_path = out_dir / "sanity_benchmark.csv"
+    if sanity_path.exists():
+        forb_paths.append(sanity_path)
+    forbidden = _load_passwords_set(forb_paths)
 
     full_lex_data = json.loads(Path("data/lexicon_full.json").read_text(encoding="utf-8"))
     full_tokens = build_dataset._flatten_lexicon_categories(full_lex_data)
@@ -105,17 +109,17 @@ def run_build_v2(args: argparse.Namespace) -> int:
         pools[source_name] = [r for r in rows if r["password"] not in forbidden]
 
     rng = random.Random(args.seed)
-    # Sample 18,000 rows matching test_general v1's exact per-source proportions
-    # (seclists_common_10k has 0 unused rows left, so its 0.12% share is folded proportionally)
+    # Sample proportionally to build_dataset._sample_sources (60:50:110:25) so post-balance count >= 17,500
+    scale_n = args.sample_scale_n
     top1m_pool = pools["seclists_top1m"]
     top20k = [r for r in top1m_pool if r["rank"] <= 20000]
     tail = [r for r in top1m_pool if r["rank"] > 20000]
-    top1m_target = round(18000 * (5774 / 18796))   # 5530
-    rock_target = round(18000 * (5040 / 18796))    # 4826
-    strong_target = round(18000 * (5499 / 18796))  # 5266
-    indic_target = 18000 - top1m_target - rock_target - strong_target  # 2378
+    top1m_target = round(scale_n * (60000 / 245000))
+    rock_target = round(scale_n * (50000 / 245000))
+    strong_target = round(scale_n * (110000 / 245000))
+    indic_target = min(len(pools["synthetic_indic"]), scale_n - top1m_target - rock_target - strong_target)
 
-    chosen_top20k = list(top20k)
+    chosen_top20k = rng.sample(top20k, min(len(top20k), top1m_target // 3))
     chosen_tail = rng.sample(tail, max(0, top1m_target - len(chosen_top20k)))
     sampled_rows: list[dict[str, Any]] = []
     sampled_rows.extend(chosen_top20k)
@@ -208,7 +212,7 @@ def main() -> None:
     default_workers = max(1, (os.cpu_count() or 2) - 1)
     parser = argparse.ArgumentParser(description="Generate and freeze test_general_v2.csv.")
     parser.add_argument("--seed", type=int, default=4242)
-    parser.add_argument("--sample-scale-n", type=int, default=19000)
+    parser.add_argument("--sample-scale-n", type=int, default=58000)
     parser.add_argument("--workers", type=int, default=default_workers)
     parser.add_argument("--raw", type=Path, default=Path("data/raw"))
     parser.add_argument("--stage-dir", type=Path, default=Path("scratch/v2_stage"))

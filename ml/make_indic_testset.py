@@ -35,10 +35,13 @@ PATTERN_FAMILIES: tuple[str, ...] = (
     "word_only_or_cap",
     "word_digits",
     "word_year",
+    "word_dob",
     "word_leet",
+    "word_leet_patterned_digits",
     "two_token_combo",
     "word_medium_suffix",
     "word_long_random_suffix",
+    "multiword_passphrase",
 )
 SEPARATORS: tuple[str, ...] = ("", "@", "_", "!", "#", "-", ".")
 SHORT_DIGIT_SUFFIXES: tuple[str, ...] = (
@@ -89,7 +92,11 @@ def _random_chars(rng: random.Random, alphabet: str, min_len: int, max_len: int)
 
 def _load_existing_passwords(paths: list[Path]) -> set[str]:
     existing: set[str] = set()
-    for p in paths:
+    all_paths = list(paths)
+    sanity_p = Path("data/processed/sanity_benchmark.csv")
+    if sanity_p.exists() and sanity_p not in all_paths:
+        all_paths.append(sanity_p)
+    for p in all_paths:
         with p.open("r", encoding="utf-8", newline="") as fh:
             for row in csv.DictReader(fh):
                 pw = row.get("password")
@@ -139,6 +146,22 @@ def _generate_candidate_password(
             year = year + rng.choice(("!", "@", "#", "1"))
         return f"{base}{sep}{year}"
 
+    if family == "word_dob":
+        dd = f"{rng.randint(1, 28):02d}"
+        mm = f"{rng.randint(1, 12):02d}"
+        yyyy = f"{rng.randint(1960, 2022):04d}"
+        fmt = rng.random()
+        if fmt < 0.45:
+            dob = f"{dd}{mm}{yyyy}"
+        elif fmt < 0.70:
+            dob = f"{yyyy}{mm}{dd}"
+        elif fmt < 0.85:
+            dob = f"{dd}{mm}{yyyy[2:]}"
+        else:
+            dsep = rng.choice(("-", "/", "."))
+            dob = f"{dd}{dsep}{mm}{dsep}{yyyy}"
+        return f"{base}{sep}{dob}"
+
     if family == "word_leet":
         leeted = _apply_leet(primary_tok, rng, min_subs=1, max_subs=3)
         tail_kind = rng.random()
@@ -147,6 +170,21 @@ def _generate_candidate_password(
         if tail_kind < 0.70:
             return f"{leeted}{sep}{rng.randint(1980, 2025)}"
         return f"{leeted}{sep}{rng.choice(SHORT_DIGIT_SUFFIXES)}"
+
+    if family == "word_leet_patterned_digits":
+        leeted = _apply_leet(primary_tok, rng, min_subs=1, max_subs=3)
+        psep = sep if sep else rng.choice(("@", "_", "!", "#"))
+        tail_kind = rng.random()
+        if tail_kind < 0.35:
+            d1, d2, d3 = rng.choice("0123456789"), rng.choice("0123456789"), rng.choice("0123456789")
+            tail = d1 * 4 + (d2 + d3) * 2
+        elif tail_kind < 0.70:
+            chunk = "".join(rng.choice("0123456789") for _ in range(rng.randint(2, 3)))
+            tail = chunk * rng.randint(2, 3)
+        else:
+            d1, d2 = rng.choice("0123456789"), rng.choice("0123456789")
+            tail = d1 * rng.randint(3, 5) + d2 * rng.randint(2, 4)
+        return f"{leeted}{psep}{tail}"
 
     if family == "two_token_combo":
         other = rng.choice(secondary_pool)
@@ -176,6 +214,12 @@ def _generate_candidate_password(
             return f"{base}{long_sep}{suffix}"
         return f"{_apply_leet(primary_tok, rng, 1, 2)}{long_sep}{suffix}"
 
+    if family == "multiword_passphrase":
+        words = [primary_tok] + [rng.choice(secondary_pool) for _ in range(rng.randint(3, 4))]
+        rng.shuffle(words)
+        psep = rng.choice(("-", "_", " ", "."))
+        return psep.join(words)
+
     raise ValueError(f"Unknown pattern family: {family}")
 
 
@@ -195,19 +239,23 @@ def _generate_candidate_pool(
     family_cycle: tuple[str, ...] = (
         "word_only_or_cap",
         "word_digits",
-        "word_digits",
         "word_year",
-        "word_year",
+        "word_dob",
         "word_leet",
-        "word_leet",
+        "word_leet_patterned_digits",
+        "word_leet_patterned_digits",
         "two_token_combo",
         "two_token_combo",
+        "two_token_combo",
+        "word_medium_suffix",
         "word_medium_suffix",
         "word_medium_suffix",
         "word_medium_suffix",
         "word_long_random_suffix",
         "word_long_random_suffix",
         "word_long_random_suffix",
+        "multiword_passphrase",
+        "multiword_passphrase",
     )
 
     non_empty_cats = [c for c in CATEGORIES if tokens_by_cat.get(c)]
@@ -505,7 +553,7 @@ def run_make_indic(args: argparse.Namespace) -> int:
     train_val_rows = _load_train_val_rows([out_dir / "train.csv", out_dir / "val.csv"])
 
     rng = random.Random(args.seed)
-    pool_size = max(args.n_per_set * 3, 9000)
+    pool_size = max(args.n_per_set * 6, 18000)
 
     seen_candidates = _generate_candidate_pool(
         mode="seen",

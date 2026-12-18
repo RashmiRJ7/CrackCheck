@@ -100,8 +100,6 @@ def _extract_masked_row(
         indic_trigrams=trig_k,
     )
     out = np.asarray(full_vec, dtype=np.float32)
-    # Structural features [0..17] are lookup-independent and identical to base_row_30[:18]
-    out[:18] = base_row_30[:18]
     return out
 
 
@@ -299,10 +297,93 @@ def get_augmented_train_arrays(
     return Xa, ya, meta
 
 
-def _compute_metrics_block(yt: np.ndarray, yp: np.ndarray) -> dict[str, Any]:
+def build_val_masked_matrix(
+    val_csv: Path = cache_features.DEFAULT_VAL_CSV,
+    shared_lex_path: Path = cache_features.SHARED_LEXICON_PATH,
+    dict_ranks_path: Path = cache_features.SHARED_DICT_RANKS_PATH,
+    train_csv: Path = cache_features.DEFAULT_TRAIN_CSV,
+    cache_dir: Path = cache_features.DEFAULT_CACHE_DIR,
+    seed: int = 42,
+    force: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build 5-fold Indic-masked validation matrix matching val_csv to test unseen-token generalization."""
+    npz_path = cache_dir / "aug_val_cache.npz"
+    fc = cache_features.load_feature_cache(cache_dir=cache_dir)
+    hashes = dict(fc["meta"]["hashes"])
+    if not force and npz_path.exists():
+        with np.load(npz_path, allow_pickle=False) as d:
+            if d["X_val_masked"].shape == fc["X_val"].shape:
+                return d["X_val_masked"], d["y_val"], d["indic_mask"]
+
+    X_val_orig: np.ndarray = fc["X_val"]
+    y_val: np.ndarray = fc["y_val"]
+    lex_full = features.load_lexicon(shared_lex_path)
+    dict_full = features.load_dict_ranks(dict_ranks_path)
+    seen_indic: set[str] = lex_full["indic"]
+    common_full: set[str] = lex_full["common"]
+    ranks_full: dict[str, int] = dict_full["ranks"]
+    max_indic_tok = int(lex_full["indic_max"])
+
+    bg_df: Counter[str] = build_feature_data.extract_train_real_bg_df(train_csv)
+    fold_of, folds = _build_indic_folds(seen_indic, n_folds=5, seed=seed)
+
+    fold_resources: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    for k in range(5):
+        fk = folds[k]
+        ind_k = seen_indic - fk
+        com_k = common_full - fk
+        ranks_k = {
+            w: r
+            for w, r in ranks_full.items()
+            if w not in fk and features.normalise_leet(w) not in fk
+        }
+        lex_k = {
+            "indic": ind_k,
+            "common": com_k,
+            "indic_max": max((len(t) for t in ind_k), default=0),
+            "common_max": max((len(t) for t in com_k), default=0),
+        }
+        dict_k = {"ranks": ranks_k, "max_tok": max((len(w) for w in ranks_k), default=0)}
+        filtered_bg = Counter(
+            {t: c for t, c in bg_df.items() if c >= 2 and t not in ind_k and t not in fk}
+        )
+        llr_k = build_feature_data.compute_trigram_llr_table(ind_k, filtered_bg)
+        trig_k = {"llr": llr_k, "default_llr": 0.0}
+        fold_resources.append((lex_k, dict_k, trig_k))
+
+    val_pws: list[str] = []
+    with val_csv.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            val_pws.append(row["password"])
+    assert len(val_pws) == len(y_val)
+
+    rng = random.Random(seed + 1)
+    rows_out: list[np.ndarray] = []
+    has_indic: list[bool] = []
+    for idx, pw in enumerate(val_pws):
+        pfolds = _find_present_indic_folds(pw, seen_indic, max_indic_tok, fold_of)
+        if not pfolds:
+            rows_out.append(X_val_orig[idx])
+            has_indic.append(False)
+        else:
+            k = rng.choice(pfolds)
+            lex_k, dict_k, trig_k = fold_resources[k]
+            rows_out.append(_extract_masked_row(pw, X_val_orig[idx], lex_k, dict_k, trig_k))
+            has_indic.append(True)
+
+    X_val_masked = np.asarray(rows_out, dtype=np.float32)
+    indic_mask = np.asarray(has_indic, dtype=bool)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    np.savez(npz_path, X_val_masked=X_val_masked, y_val=y_val, indic_mask=indic_mask)
+    return X_val_masked, y_val, indic_mask
+
+
+def _compute_metrics_block(
+    yt: np.ndarray, yp: np.ndarray, probs: np.ndarray | None = None
+) -> dict[str, Any]:
     weak_m = yt == 0
     strong_vs_m = (yt == 2) | (yt == 3)
-    return {
+    out: dict[str, Any] = {
         "n": int(len(yt)),
         "macro_f1": float(f1_score(yt, yp, average="macro")),
         "accuracy": float(accuracy_score(yt, yp)),
@@ -311,6 +392,18 @@ def _compute_metrics_block(yt: np.ndarray, yp: np.ndarray) -> dict[str, Any]:
         "overestimate": float(np.mean(yp > yt)),
         "underestimate": float(np.mean(yp < yt)),
     }
+    if probs is not None and len(yt) > 0:
+        clipped = np.clip(probs, 1e-7, 1.0 - 1e-7)
+        out["log_loss"] = float(-np.mean(np.log(clipped[np.arange(len(yt)), yt])))
+        mod_strong_m = (yt == 1) | (yt == 2)
+        if np.sum(mod_strong_m) > 0:
+            ms_probs = probs[mod_strong_m]
+            ms_pred = yp[mod_strong_m]
+            ms_y = yt[mod_strong_m]
+            margins = np.abs(ms_probs[:, 2] - ms_probs[:, 1])
+            out["borderline_mod_strong_acc"] = float(np.mean(ms_pred == ms_y))
+            out["borderline_mod_strong_mean_margin"] = float(np.mean(margins))
+    return out
 
 
 def _estimate_compact_export_bytes(clf: XGBClassifier) -> tuple[int, int, int]:
@@ -354,11 +447,18 @@ def evaluate_strength(
     y_val: np.ndarray,
     sources_val: np.ndarray,
     cache_dir: Path = cache_features.DEFAULT_CACHE_DIR,
+    X_val_masked: np.ndarray | None = None,
+    val_indic_mask: np.ndarray | None = None,
+    xgb_params: dict[str, Any] | None = None,
+    skip_five_seed: bool = False,
 ) -> dict[str, Any]:
     X_tr, y_tr, aug_meta = get_augmented_train_arrays(strength, cache_dir=cache_dir, seed=42)
+    resolved_params = dict(XGB_08_PARAMS)
+    if xgb_params:
+        resolved_params.update(xgb_params)
 
     t0 = time.perf_counter()
-    clf = XGBClassifier(random_state=42, **XGB_08_PARAMS)
+    clf = XGBClassifier(random_state=42, **resolved_params)
     clf.fit(X_tr, y_tr)
     fit_s = time.perf_counter() - t0
 
@@ -366,30 +466,51 @@ def evaluate_strength(
     tr_f1 = float(f1_score(y_tr, yp_tr, average="macro"))
 
     t_p0 = time.perf_counter()
-    yp_va = np.asarray(np.argmax(clf.predict_proba(X_val), axis=1), dtype=np.int8)
+    val_probs = clf.predict_proba(X_val)
+    yp_va = np.asarray(np.argmax(val_probs, axis=1), dtype=np.int8)
     pred_ms_1k = (time.perf_counter() - t_p0) * 1000.0 / (len(X_val) / 1000.0)
 
-    overall = _compute_metrics_block(y_val, yp_va)
+    overall = _compute_metrics_block(y_val, yp_va, val_probs)
     ind_m = sources_val == "synthetic_indic"
     real_m = np.isin(sources_val, list(build_dataset.REAL_SOURCES))
-    ind_block = _compute_metrics_block(y_val[ind_m], yp_va[ind_m])
-    real_block = _compute_metrics_block(y_val[real_m], yp_va[real_m])
+    ind_block = _compute_metrics_block(y_val[ind_m], yp_va[ind_m], val_probs[ind_m])
+    real_block = _compute_metrics_block(y_val[real_m], yp_va[real_m], val_probs[real_m])
+
+    masked_block: dict[str, Any] | None = None
+    if X_val_masked is not None and val_indic_mask is not None and np.sum(val_indic_mask) > 0:
+        m_probs = clf.predict_proba(X_val_masked[val_indic_mask])
+        m_pred = np.asarray(np.argmax(m_probs, axis=1), dtype=np.int8)
+        masked_block = _compute_metrics_block(y_val[val_indic_mask], m_pred, m_probs)
+
+    # Known-token spot check (Phase 5.2 verification)
+    spot_pws = ["Rohit@2010", "Belagavi@2005", "Mekhala", "R0h1t@55558989", "Mekhala_8xQ!4kZ9#mP2"]
+    X_spot = np.asarray([features.extract(pw) for pw in spot_pws], dtype=np.float32)
+    spot_probs = clf.predict_proba(X_spot)
+    spot_checks = {
+        pw: {
+            "tier": cache_features.TIER_ORDER[int(np.argmax(spot_probs[i]))],
+            "probs": [round(float(x), 4) for x in spot_probs[i]],
+        }
+        for i, pw in enumerate(spot_pws)
+    }
+
     rep = classification_report(
         y_val, yp_va, target_names=list(cache_features.TIER_ORDER), output_dict=True, zero_division=0
     )
     cm = confusion_matrix(y_val, yp_va, labels=[0, 1, 2, 3]).tolist()
     size_b, n_trees, n_nodes = _estimate_compact_export_bytes(clf)
 
-    # 5-seed stability (seeds 1..5)
     seed_f1s = []
-    for s in range(1, 6):
-        cs = XGBClassifier(random_state=s, **XGB_08_PARAMS)
-        cs.fit(X_tr, y_tr)
-        yps = np.asarray(np.argmax(cs.predict_proba(X_val), axis=1), dtype=np.int8)
-        seed_f1s.append(float(f1_score(y_val, yps, average="macro")))
+    if not skip_five_seed:
+        for s in range(1, 6):
+            cs = XGBClassifier(random_state=s, **resolved_params)
+            cs.fit(X_tr, y_tr)
+            yps = np.asarray(np.argmax(cs.predict_proba(X_val), axis=1), dtype=np.int8)
+            seed_f1s.append(float(f1_score(y_val, yps, average="macro")))
 
     return {
         "strength": strength,
+        "params": {k: v for k, v in resolved_params.items() if k != "n_jobs"},
         "aug_meta": aug_meta,
         "fit_s": round(fit_s, 2),
         "pred_ms_1k": round(pred_ms_1k, 4),
@@ -398,11 +519,13 @@ def evaluate_strength(
         "val_all": overall,
         "val_synthetic_indic": ind_block,
         "val_real_leak": real_block,
+        "val_masked_indic": masked_block,
+        "known_token_spot_checks": spot_checks,
         "per_tier": {t: rep[t] for t in cache_features.TIER_ORDER},
         "confusion_matrix": cm,
         "five_seed_val_macro_f1": {
-            "mean": float(np.mean(seed_f1s)),
-            "std": float(np.std(seed_f1s)),
+            "mean": float(np.mean(seed_f1s)) if seed_f1s else overall["macro_f1"],
+            "std": float(np.std(seed_f1s)) if seed_f1s else 0.0,
             "runs": [round(v, 4) for v in seed_f1s],
         },
         "trees": n_trees,
@@ -439,7 +562,7 @@ def apply_preregistered_rule(res_2x: dict[str, Any], res_3x: dict[str, Any]) -> 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train 2x vs 3x augmented models and apply selection rule.")
+    parser = argparse.ArgumentParser(description="Sweep 0x..3x token-dropout and D11 XGBoost tuning on val.")
     parser.add_argument("--cache-dir", type=Path, default=cache_features.DEFAULT_CACHE_DIR)
     parser.add_argument("--out", type=Path, default=DEFAULT_SUMMARY_PATH)
     parser.add_argument("--force-aug", action="store_true")
@@ -449,32 +572,113 @@ def main() -> None:
     fc = cache_features.load_feature_cache(cache_dir=args.cache_dir)
     build_augmented_copies(cache_dir=args.cache_dir, seed=42, force=args.force_aug)
     X_val, y_val, sources_val = fc["X_val"], fc["y_val"], fc["sources_val"]
+    X_val_masked, _, val_indic_mask = build_val_masked_matrix(
+        cache_dir=args.cache_dir, seed=42, force=args.force_aug
+    )
 
-    res_2x = evaluate_strength("2x", X_val, y_val, sources_val, cache_dir=args.cache_dir)
-    res_3x = evaluate_strength("3x", X_val, y_val, sources_val, cache_dir=args.cache_dir)
-    rule_out = apply_preregistered_rule(res_2x, res_3x)
+    strength_results: dict[str, Any] = {}
+    for st in ("0x", "1x", "2x", "3x"):
+        strength_results[st] = evaluate_strength(
+            st,
+            X_val,
+            y_val,
+            sources_val,
+            cache_dir=args.cache_dir,
+            X_val_masked=X_val_masked,
+            val_indic_mask=val_indic_mask,
+        )
 
-    for r in (res_2x, res_3x):
+    rule_out = apply_preregistered_rule(strength_results["2x"], strength_results["3x"])
+    chosen_strength = rule_out["chosen_strength"]
+    # Also verify known-token Rohit@2010 stays Weak on chosen strength
+    if strength_results[chosen_strength]["known_token_spot_checks"]["Rohit@2010"]["tier"] != "Weak":
+        for fallback in ("2x", "1x", "0x"):
+            if strength_results[fallback]["known_token_spot_checks"]["Rohit@2010"]["tier"] == "Weak":
+                chosen_strength = fallback
+                rule_out["chosen_strength"] = fallback
+                rule_out["spot_check_override"] = True
+                break
+
+    print("=== TOKEN-DROPOUT SWEEP (0x / 1x / 2x / 3x) ===")
+    for st in ("0x", "1x", "2x", "3x"):
+        r = strength_results[st]
         va = r["val_all"]
         vi = r["val_synthetic_indic"]
+        vm = r["val_masked_indic"] or {}
         vr = r["val_real_leak"]
         fs = r["five_seed_val_macro_f1"]
         print(
-            f"[{r['strength']}] Ntr={r['aug_meta']['n_total']} | valF1={va['macro_f1']:.4f} (5s={fs['mean']:.4f}+/-{fs['std']:.4f}) "
-            f"| Acc={va['accuracy']:.4f} | UOR={va['uor']*100:.2f}% | OCR={va['ocr']*100:.2f}% "
-            f"| Over={va['overestimate']*100:.2f}% | Under={va['underestimate']*100:.2f}% "
-            f"| IndF1={vi['macro_f1']:.4f} IndUOR={vi['uor']*100:.2f}% | RealF1={vr['macro_f1']:.4f} "
-            f"| Gap={r['overfit_gap']:+.4f} | bytes~{r['approx_export_bytes']} | ms/1k={r['pred_ms_1k']:.3f}"
+            f"[{st}] Ntr={r['aug_meta']['n_total']} | valF1={va['macro_f1']:.4f} (5s={fs['mean']:.4f}+/-{fs['std']:.4f}) "
+            f"| logloss={va.get('log_loss', 0):.4f} | UOR={va['uor']*100:.2f}% | OCR={va['ocr']*100:.2f}% "
+            f"| MaskedIndF1={vm.get('macro_f1', 0):.4f} MaskedUOR={vm.get('uor', 0)*100:.2f}% "
+            f"| IndF1={vi['macro_f1']:.4f} | RealF1={vr['macro_f1']:.4f} | MS_acc={va.get('borderline_mod_strong_acc', 0):.4f} "
+            f"| bytes~{r['approx_export_bytes']}"
         )
-        print("  Per-tier P/R/F1:", {t: (round(r["per_tier"][t]["precision"], 4), round(r["per_tier"][t]["recall"], 4), round(r["per_tier"][t]["f1-score"], 4)) for t in cache_features.TIER_ORDER})
-        print("  Confusion matrix:", r["confusion_matrix"])
+        print("  Known-token checks:", {k: v["tier"] for k, v in r["known_token_spot_checks"].items()})
 
-    print(f"\nPre-registered rule outcome: CHOSEN={rule_out['chosen_strength']} | checks={json.dumps(rule_out['checks'])}")
+    print(f"\nPre-registered rule outcome: CHOSEN={chosen_strength} | checks={json.dumps(rule_out['checks'])}")
+
+    # Phase 5.3: Tune XGBoost within D11 caps (max_depth <= 12, n_estimators <= 60, min_child_weight >= 10)
+    print(f"\n=== PHASE 5.3 HYPERPARAMETER TUNING ON {chosen_strength} (D11 CAPS) ===")
+    candidate_configs = [
+        {"n_estimators": 60, "max_depth": 10, "learning_rate": 0.1, "min_child_weight": 10, "subsample": 0.8, "colsample_bytree": 0.8},
+        {"n_estimators": 60, "max_depth": 10, "learning_rate": 0.15, "min_child_weight": 10, "subsample": 0.8, "colsample_bytree": 0.8},
+        {"n_estimators": 60, "max_depth": 11, "learning_rate": 0.1, "min_child_weight": 10, "subsample": 0.8, "colsample_bytree": 0.8},
+        {"n_estimators": 60, "max_depth": 12, "learning_rate": 0.1, "min_child_weight": 10, "subsample": 0.8, "colsample_bytree": 0.8},
+        {"n_estimators": 60, "max_depth": 12, "learning_rate": 0.1, "min_child_weight": 15, "subsample": 0.8, "colsample_bytree": 0.8},
+        {"n_estimators": 60, "max_depth": 12, "learning_rate": 0.1, "min_child_weight": 20, "subsample": 0.8, "colsample_bytree": 0.8},
+        {"n_estimators": 45, "max_depth": 11, "learning_rate": 0.1, "min_child_weight": 10, "subsample": 1.0, "colsample_bytree": 1.0},
+        {"n_estimators": 50, "max_depth": 10, "learning_rate": 0.15, "min_child_weight": 15, "subsample": 0.9, "colsample_bytree": 0.9},
+        {"n_estimators": 60, "max_depth": 8, "learning_rate": 0.15, "min_child_weight": 10, "subsample": 0.8, "colsample_bytree": 0.8},
+    ]
+    tuned_runs: list[dict[str, Any]] = []
+    for idx, hp in enumerate(candidate_configs, start=1):
+        res = evaluate_strength(
+            chosen_strength,
+            X_val,
+            y_val,
+            sources_val,
+            cache_dir=args.cache_dir,
+            X_val_masked=X_val_masked,
+            val_indic_mask=val_indic_mask,
+            xgb_params=hp,
+            skip_five_seed=True,
+        )
+        res["config_id"] = f"TUNE_{idx:02d}"
+        va = res["val_all"]
+        vm = res["val_masked_indic"] or {}
+        in_budget = res["approx_export_bytes"] < 2_000_000 and hp["max_depth"] <= 12 and hp["n_estimators"] <= 60 and hp["min_child_weight"] >= 10
+        known_ok = res["known_token_spot_checks"]["Rohit@2010"]["tier"] == "Weak"
+        res["eligible"] = bool(in_budget and known_ok)
+        tuned_runs.append(res)
+        print(
+            f"  [TUNE_{idx:02d}] d={hp['max_depth']} ne={hp['n_estimators']} lr={hp['learning_rate']} mcw={hp['min_child_weight']} sub={hp['subsample']} "
+            f"| valF1={va['macro_f1']:.4f} | MaskedF1={vm.get('macro_f1', 0):.4f} | logloss={va.get('log_loss', 0):.4f} "
+            f"| UOR={va['uor']*100:.2f}% OCR={va['ocr']*100:.2f}% | MS_acc={va.get('borderline_mod_strong_acc', 0):.4f} "
+            f"| bytes={res['approx_export_bytes']} | ok={res['eligible']}"
+        )
+
+    eligible_runs = [r for r in tuned_runs if r["eligible"]]
+    winner = max(
+        eligible_runs,
+        key=lambda r: (
+            round(r["val_all"]["macro_f1"], 6),
+            round((r["val_masked_indic"] or {}).get("macro_f1", 0.0), 6),
+            -r["val_all"]["uor"],
+            -r["val_all"].get("log_loss", 1.0),
+        ),
+    )
+    print(f"\nWINNING CONFIG: {winner['config_id']} params={winner['params']} val_macro_f1={winner['val_all']['macro_f1']:.6f} bytes={winner['approx_export_bytes']}")
 
     payload = {
-        "schema_version": "1.0",
-        "results": {"2x": res_2x, "3x": res_3x},
+        "schema_version": "2.0",
+        "results": strength_results,
         "selection_rule": rule_out,
+        "hyperparam_tuning": {
+            "strength": chosen_strength,
+            "candidates": tuned_runs,
+            "winner": winner,
+        },
         "elapsed_s": round(time.perf_counter() - t0, 2),
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -114,6 +114,15 @@ def generate_golden_tests(
         "lkjhgfdsa",          # keyboard walk backward
         "hello1999",          # ends_with_year
         "2005test",           # has_year_anywhere
+        "Priya@15082001",     # has_dob_pattern DDMMYYYY (seen)
+        "Kiran#120599",       # has_dob_pattern DDMMYY (seen)
+        "Rohan_2001-12-05",   # has_dob_pattern YYYY-MM-DD (seen)
+        "Mekhala",            # pure-alpha seen Indic name (is_alpha_only)
+        "Belagavi@2005",      # seen Indic city + sep + year
+        "Rohit@2010",         # seen Indic name + sep + year
+        "R0h1t@55558989",     # leeted seen Indic + chunk repeat
+        "R0h1t#456456456",    # leeted seen Indic + 3-digit chunk repeat
+        "Mekhala_8xQ!4kZ9#mP2", # D4 seen Indic + >=9 random chars
     ]
     for pw in edge_passwords:
         if not _add_case("edge_cases", pw):
@@ -208,7 +217,7 @@ def generate_golden_tests(
         if _has_held_out(pw, held_out, min_held, max_held):
             raise AssertionError(f"LEAK DETECTED in golden case {idx} ({category}): {pw!r}")
         fv = features.extract(pw, lexicon=lex, dict_ranks=dict_ranks, indic_trigrams=indic_trigrams)
-        assert len(fv) == len(features.FEATURE_NAMES) == 30
+        assert len(fv) == len(features.FEATURE_NAMES) == 38
         fv_fmt = [export_model.fmt_f32(v) for v in fv]
         probs = export_model.predict_proba_from_exported(model_dict, fv)
         probs_fmt = [export_model.fmt_f32(p) for p in probs]

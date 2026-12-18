@@ -7,10 +7,12 @@
 (function (root) {
   "use strict";
 
-  const FEATURE_SPEC_VERSION = "1.1";
+  const FEATURE_SPEC_VERSION = "1.2";
   const MAX_LEN = 128;
   const DICT_RANK_SENTINEL = 6.0;
   const FACTORIALS = Object.freeze([1, 1, 2, 6, 24, 120, 720]);
+  const DAYS_IN_MONTH = Object.freeze([0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
+  const VOWELS = new Set(["a", "e", "i", "o", "u"]);
 
   const LEET_MAP = Object.freeze({
     "@": "a",
@@ -57,6 +59,9 @@
     "leet_count",
     "word_plus_suffix",
     "capitalised_first_only",
+    "norm_word_plus_suffix",
+    "is_alpha_only",
+    "n_class_transitions",
     "has_indic_token",
     "indic_coverage",
     "longest_indic_token_len",
@@ -67,8 +72,13 @@
     "dict_char_coverage",
     "est_log10_guesses",
     "uncovered_bruteforce_bits",
+    "has_dob_pattern",
+    "digit_unique_ratio",
+    "max_chunk_repeat",
     "indic_trigram_llr",
     "longest_alpha_run_len",
+    "indic_trigram_max_window_llr",
+    "pronounceability_cv_ratio",
   ]);
 
   const FEATURE_GROUPS = Object.freeze({
@@ -79,11 +89,12 @@
     KeyboardWalk: [11],
     YearsSuffix: [12, 13, 14],
     Leetspeak: [15],
-    Structure: [16, 17],
-    IndicLexicon: [18, 19, 20],
-    CommonTokens: [21, 22, 23],
-    DictFrequency: [24, 25, 26, 27],
-    IndicNameLikeness: [28, 29],
+    Structure: [16, 17, 18, 19, 20],
+    IndicLexicon: [21, 22, 23],
+    CommonTokens: [24, 25, 26],
+    DictFrequency: [27, 28, 29, 30],
+    NumericPatterns: [31, 32, 33],
+    IndicNameLikeness: [34, 35, 36, 37],
   });
 
   function isAsciiLowerCode(code) {
@@ -476,7 +487,7 @@
     return (hasL ? 26 : 0) + (hasU ? 26 : 0) + (hasD ? 10 : 0) + (hasS ? 33 : 0);
   }
 
-  function computeDictAndEstimator(raw, norm, lowerRaw, dictRanks) {
+  function computeDictAndEstimator(raw, norm, lowerRaw, dictRanks, lexicon) {
     const n = raw.length;
     if (n === 0) {
       return {
@@ -488,15 +499,32 @@
     }
 
     const ranks = dictRanks && dictRanks.ranks instanceof Map ? dictRanks.ranks : new Map();
-    let maxTok = 0;
+    let dictMax = 0;
     if (dictRanks && typeof dictRanks.maxTok === "number") {
-      maxTok = dictRanks.maxTok;
+      dictMax = dictRanks.maxTok;
     } else {
       for (const k of ranks.keys()) {
-        if (k.length > maxTok) {
-          maxTok = k.length;
+        if (k.length > dictMax) {
+          dictMax = k.length;
         }
       }
+    }
+    const indicSet = lexicon && lexicon.indic instanceof Set ? lexicon.indic : new Set();
+    const commonSet = lexicon && lexicon.common instanceof Set ? lexicon.common : new Set();
+    const indicMax =
+      lexicon && typeof lexicon.indicMax === "number" ? lexicon.indicMax : maxTokenLen(indicSet);
+    const commonMax =
+      lexicon && typeof lexicon.commonMax === "number" ? lexicon.commonMax : maxTokenLen(commonSet);
+    const maxTok = Math.max(dictMax, indicMax, commonMax);
+
+    function lookupRank(sub, len) {
+      const r = ranks.get(sub);
+      if (len >= 4 && (indicSet.has(sub) || commonSet.has(sub))) {
+        if (r === undefined || r > 500) {
+          return 500;
+        }
+      }
+      return r;
     }
 
     const poolAll = charPoolSize(raw);
@@ -573,11 +601,11 @@
         }
       }
 
-      // 4) Cleaned dictionary substring match len >= 3 on norm (longest down to 3)
-      if (ranks.size > 0 && maxTok >= 3) {
+      // 4) Lexicon-aware dictionary substring match len >= 3 on norm (longest down to 3)
+      if (maxTok >= 3) {
         const lim = maxTok < n - i ? maxTok : n - i;
         for (let len = lim; len >= 3; len--) {
-          const rank = ranks.get(norm.slice(i, i + len));
+          const rank = lookupRank(norm.slice(i, i + len), len);
           if (rank !== undefined) {
             const lr = Math.log10(rank);
             if (lr < bestLog10Rank) {
@@ -623,13 +651,13 @@
     // Pure longest-first non-overlapping dictionary scan for coverage and remainder bits
     let f1Covered = 0;
     let f1UncovStr = "";
-    if (ranks.size > 0 && maxTok >= 3) {
+    if (maxTok >= 3) {
       let j = 0;
       while (j < n) {
         let found = 0;
         const lim = maxTok < n - j ? maxTok : n - j;
         for (let len = lim; len >= 3; len--) {
-          const rank = ranks.get(norm.slice(j, j + len));
+          const rank = lookupRank(norm.slice(j, j + len), len);
           if (rank !== undefined) {
             const lr = Math.log10(rank);
             if (lr < bestLog10Rank) {
@@ -704,9 +732,14 @@
     return out;
   }
 
-  function computeIndicNameLikeness(raw, indicTrigrams) {
+  function computeIndicExtended(raw, indicTrigrams) {
     if (!raw) {
-      return { indicTrigramLlr: 0.0, longestAlphaRunLen: 0 };
+      return {
+        indicTrigramLlr: 0.0,
+        longestAlphaRunLen: 0,
+        indicTrigramMaxWindowLlr: 0.0,
+        pronounceabilityCvRatio: 0.0,
+      };
     }
     const normClean = normLeetSingleDigits(raw);
     const n = normClean.length;
@@ -729,7 +762,12 @@
 
     const rlen = bestRun.length;
     if (rlen < 2) {
-      return { indicTrigramLlr: 0.0, longestAlphaRunLen: rlen };
+      return {
+        indicTrigramLlr: 0.0,
+        longestAlphaRunLen: rlen,
+        indicTrigramMaxWindowLlr: 0.0,
+        pronounceabilityCvRatio: 0.0,
+      };
     }
 
     const llrMap =
@@ -740,12 +778,252 @@
         : 0.0;
     const padded = `^${bestRun}$`;
     const count = padded.length - 2;
+    const triVals = new Array(count);
     let total = 0.0;
     for (let idx = 0; idx < count; idx++) {
       const tri = padded.slice(idx, idx + 3);
-      total += llrMap.has(tri) ? llrMap.get(tri) : defaultLlr;
+      const val = llrMap.has(tri) ? llrMap.get(tri) : defaultLlr;
+      triVals[idx] = val;
+      total += val;
     }
-    return { indicTrigramLlr: total / count, longestAlphaRunLen: rlen };
+    const meanLlr = total / count;
+
+    let maxWinLlr = meanLlr;
+    if (count > 4) {
+      let winSum = triVals[0] + triVals[1] + triVals[2] + triVals[3];
+      let maxSum = winSum;
+      for (let idx = 4; idx < count; idx++) {
+        winSum += triVals[idx] - triVals[idx - 4];
+        if (winSum > maxSum) {
+          maxSum = winSum;
+        }
+      }
+      maxWinLlr = maxSum / 4.0;
+    }
+
+    let cvPairs = 0;
+    for (let idx = 0; idx < rlen - 1; idx++) {
+      const v1 = VOWELS.has(bestRun[idx]);
+      const v2 = VOWELS.has(bestRun[idx + 1]);
+      if (v1 !== v2) {
+        cvPairs += 1;
+      }
+    }
+    const cvRatio = cvPairs / (rlen - 1);
+
+    return {
+      indicTrigramLlr: meanLlr,
+      longestAlphaRunLen: rlen,
+      indicTrigramMaxWindowLlr: maxWinLlr,
+      pronounceabilityCvRatio: cvRatio,
+    };
+  }
+
+  function computeIndicNameLikeness(raw, indicTrigrams) {
+    const ext = computeIndicExtended(raw, indicTrigrams);
+    return {
+      indicTrigramLlr: ext.indicTrigramLlr,
+      longestAlphaRunLen: ext.longestAlphaRunLen,
+    };
+  }
+
+  function computeNormWordPlusSuffix(raw) {
+    const n = raw.length;
+    if (n < 2 || !isAsciiLetterCode(raw.charCodeAt(0))) {
+      return 0;
+    }
+    if (computeWordPlusSuffix(raw) === 1) {
+      return 1;
+    }
+    const normClean = normLeetSingleDigits(raw);
+    const m = normClean.length;
+    let i = 0;
+    while (i < m && isAsciiLowerCode(normClean.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i === 0 || i === m) {
+      return 0;
+    }
+    for (let j = i; j < m; j++) {
+      if (isAsciiLowerCode(normClean.charCodeAt(j))) {
+        return 0;
+      }
+    }
+    return 1;
+  }
+
+  function charClassId(code) {
+    if (isAsciiLowerCode(code)) {
+      return 0;
+    }
+    if (isAsciiUpperCode(code)) {
+      return 1;
+    }
+    if (isAsciiDigitCode(code)) {
+      return 2;
+    }
+    return 3;
+  }
+
+  function computeNClassTransitions(raw) {
+    const n = raw.length;
+    if (n <= 1) {
+      return 0.0;
+    }
+    let changes = 0;
+    let prev = charClassId(raw.charCodeAt(0));
+    for (let i = 1; i < n; i++) {
+      const cur = charClassId(raw.charCodeAt(i));
+      if (cur !== prev) {
+        changes += 1;
+        prev = cur;
+      }
+    }
+    return changes / (n - 1);
+  }
+
+  function isValidDm(day, month) {
+    return month >= 1 && month <= 12 && day >= 1 && day <= DAYS_IN_MONTH[month];
+  }
+
+  function parseDigits(s, start, len) {
+    let val = 0;
+    for (let k = 0; k < len; k++) {
+      val = val * 10 + (s.charCodeAt(start + k) - 0x30);
+    }
+    return val;
+  }
+
+  function computeHasDobPattern(raw) {
+    const n = raw.length;
+    if (n < 6) {
+      return 0;
+    }
+
+    let i = 0;
+    while (i < n) {
+      if (isAsciiDigitCode(raw.charCodeAt(i))) {
+        let j = i + 1;
+        while (j < n && isAsciiDigitCode(raw.charCodeAt(j))) {
+          j += 1;
+        }
+        const rlen = j - i;
+        if (rlen === 8) {
+          const dd = parseDigits(raw, i, 2);
+          const mm = parseDigits(raw, i + 2, 2);
+          const yyyy = parseDigits(raw, i + 4, 4);
+          if (isValidDm(dd, mm) && yyyy >= 1940 && yyyy <= 2029) {
+            return 1;
+          }
+          const yyyy2 = parseDigits(raw, i, 4);
+          const mm2 = parseDigits(raw, i + 4, 2);
+          const dd2 = parseDigits(raw, i + 6, 2);
+          if (yyyy2 >= 1940 && yyyy2 <= 2029 && isValidDm(dd2, mm2)) {
+            return 1;
+          }
+        } else if (rlen === 6) {
+          const dd = parseDigits(raw, i, 2);
+          const mm = parseDigits(raw, i + 2, 2);
+          if (isValidDm(dd, mm)) {
+            return 1;
+          }
+        }
+        i = j;
+      } else {
+        i += 1;
+      }
+    }
+
+    for (let idx = 0; idx < n; idx++) {
+      if (!isAsciiDigitCode(raw.charCodeAt(idx))) {
+        continue;
+      }
+      if (idx > 0 && isAsciiDigitCode(raw.charCodeAt(idx - 1))) {
+        continue;
+      }
+      const sep1 = raw[idx + 2];
+      if (
+        idx + 7 < n &&
+        (sep1 === "/" || sep1 === "-" || sep1 === ".") &&
+        raw[idx + 5] === sep1
+      ) {
+        if (
+          isAsciiDigitCode(raw.charCodeAt(idx + 1)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 3)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 4)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 6)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 7))
+        ) {
+          const dd = parseDigits(raw, idx, 2);
+          const mm = parseDigits(raw, idx + 3, 2);
+          if (isValidDm(dd, mm)) {
+            if (
+              idx + 9 < n &&
+              isAsciiDigitCode(raw.charCodeAt(idx + 8)) &&
+              isAsciiDigitCode(raw.charCodeAt(idx + 9)) &&
+              (idx + 10 === n || !isAsciiDigitCode(raw.charCodeAt(idx + 10)))
+            ) {
+              const yyyy = parseDigits(raw, idx + 6, 4);
+              if (yyyy >= 1940 && yyyy <= 2029) {
+                return 1;
+              }
+            } else if (idx + 8 === n || !isAsciiDigitCode(raw.charCodeAt(idx + 8))) {
+              return 1;
+            }
+          }
+        }
+      }
+      const sep2 = raw[idx + 4];
+      if (
+        idx + 9 < n &&
+        (sep2 === "/" || sep2 === "-" || sep2 === ".") &&
+        raw[idx + 7] === sep2
+      ) {
+        if (
+          isAsciiDigitCode(raw.charCodeAt(idx + 1)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 2)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 3)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 5)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 6)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 8)) &&
+          isAsciiDigitCode(raw.charCodeAt(idx + 9)) &&
+          (idx + 10 === n || !isAsciiDigitCode(raw.charCodeAt(idx + 10)))
+        ) {
+          const yyyy = parseDigits(raw, idx, 4);
+          const mm = parseDigits(raw, idx + 5, 2);
+          const dd = parseDigits(raw, idx + 8, 2);
+          if (yyyy >= 1940 && yyyy <= 2029 && isValidDm(dd, mm)) {
+            return 1;
+          }
+        }
+      }
+    }
+    return 0;
+  }
+
+  function computeMaxChunkRepeat(lowerRaw) {
+    const n = lowerRaw.length;
+    if (n < 4) {
+      return 0;
+    }
+    let best = 0;
+    for (const unitLen of [2, 3]) {
+      if (n < 2 * unitLen) {
+        continue;
+      }
+      for (let i = 0; i <= n - 2 * unitLen; i++) {
+        const unit = lowerRaw.slice(i, i + unitLen);
+        let pos = i + unitLen;
+        while (pos + unitLen <= n && lowerRaw.slice(pos, pos + unitLen) === unit) {
+          pos += unitLen;
+        }
+        const cov = pos - i;
+        if (cov >= 2 * unitLen && cov > best) {
+          best = cov;
+        }
+      }
+    }
+    return best;
   }
 
   function toF32(value) {
@@ -768,13 +1046,14 @@
     const raw = sanitizeAndCap(pw);
     const n = raw.length;
     if (n === 0) {
-      return new Array(30).fill(0);
+      return new Array(38).fill(0);
     }
 
     let nLower = 0;
     let nUpper = 0;
     let nDigit = 0;
     const distinctChars = new Set();
+    const distinctDigits = new Set();
     for (let i = 0; i < n; i++) {
       const ch = raw[i];
       distinctChars.add(ch);
@@ -785,6 +1064,7 @@
         nUpper += 1;
       } else if (isAsciiDigitCode(code)) {
         nDigit += 1;
+        distinctDigits.add(ch);
       }
     }
 
@@ -814,6 +1094,10 @@
     const wordPlusSuffix = computeWordPlusSuffix(raw);
     const capitalisedFirstOnly = n >= 2 && isAsciiUpperCode(raw.charCodeAt(0)) && nUpper === 1 ? 1 : 0;
 
+    const normWordPlusSuffix = computeNormWordPlusSuffix(raw);
+    const isAlphaOnly = n > 0 && nDigit === 0 && nSymbol === 0 ? 1 : 0;
+    const nClassTransitions = computeNClassTransitions(raw);
+
     const norm = normaliseLeet(raw);
     const indicMatch = matchLexicon(norm, indicSet, indicMax);
     const hasIndicToken = indicMatch.longest > 0 ? 1 : 0;
@@ -823,8 +1107,16 @@
     const hasCommonToken = commonMatch.longest > 0 ? 1 : 0;
     const commonCoverage = commonMatch.covered / n;
 
-    const dictEst = computeDictAndEstimator(raw, norm, lowerRaw, resolvedDict);
-    const nameLike = computeIndicNameLikeness(raw, resolvedTrig);
+    const dictEst = computeDictAndEstimator(raw, norm, lowerRaw, resolvedDict, {
+      indic: indicSet,
+      common: commonSet,
+      indicMax,
+      commonMax,
+    });
+    const hasDobPattern = computeHasDobPattern(raw);
+    const digitUniqueRatio = nDigit > 0 ? distinctDigits.size / nDigit : 0.0;
+    const maxChunkRepeat = computeMaxChunkRepeat(lowerRaw);
+    const nameLike = computeIndicExtended(raw, resolvedTrig);
 
     const rawValues = [
       n,
@@ -845,6 +1137,9 @@
       leetCount,
       wordPlusSuffix,
       capitalisedFirstOnly,
+      normWordPlusSuffix,
+      isAlphaOnly,
+      nClassTransitions,
       hasIndicToken,
       indicCoverage,
       indicMatch.longest,
@@ -855,12 +1150,17 @@
       dictEst.dictCharCoverage,
       dictEst.estLog10Guesses,
       dictEst.uncoveredBruteforceBits,
+      hasDobPattern,
+      digitUniqueRatio,
+      maxChunkRepeat,
       nameLike.indicTrigramLlr,
       nameLike.longestAlphaRunLen,
+      nameLike.indicTrigramMaxWindowLlr,
+      nameLike.pronounceabilityCvRatio,
     ];
 
-    const out = new Array(30);
-    for (let i = 0; i < 30; i++) {
+    const out = new Array(38);
+    for (let i = 0; i < 38; i++) {
       out[i] = toF32(rawValues[i]);
     }
     return out;

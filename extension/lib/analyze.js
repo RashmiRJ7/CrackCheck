@@ -59,20 +59,28 @@
       const ruleResult = root.CrackRules.evaluate(
         password,
         assets.rules,
-        assets.lexicon
+        assets.lexicon,
+        features
       );
 
       if (ruleResult && Array.isArray(ruleResult.ruleReasons)) {
         ruleResult.ruleReasons.forEach(function (reason) {
-          reasons.push({
-            source: "rule",
-            text: reason
-          });
+          if (reason && typeof reason === "object" && typeof reason.text === "string") {
+            reasons.push({
+              source: reason.source || "rule",
+              text: reason.text
+            });
+          } else if (typeof reason === "string") {
+            reasons.push({
+              source: "rule",
+              text: reason
+            });
+          }
         });
       }
 
-      if (ruleResult && Number.isInteger(ruleResult.ruleCap)) {
-        finalIndex = Math.min(finalIndex, ruleResult.ruleCap);
+      if (ruleResult && Number.isInteger(ruleResult.ruleCapIndex)) {
+        finalIndex = Math.min(finalIndex, ruleResult.ruleCapIndex);
       }
     }
 
@@ -154,5 +162,8 @@
   }
 
   root.CrackAnalyze = { analyze: analyze };
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = root.CrackAnalyze;
+  }
 
 })(globalThis);

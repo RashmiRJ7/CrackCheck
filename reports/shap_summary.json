@@ -1,0 +1,631 @@
+{
+  "schema_version": "1.0",
+  "n_sample": 3000,
+  "seed": 42,
+  "model_sha256": "9cf37ab8fddbe5a5c0c66eaef63b9b8323dfbdc535618b3d513193971362ef11",
+  "sample_parity_flips": 0,
+  "sample_parity_max_prob_diff": 2.1056328380897327e-07,
+  "note": "SHAP explains feature attribution in the trained XGBoost surrogate relative to oracle-aligned labels; it is NOT empirical proof of offline password-cracking difficulty.",
+  "feature_rankings": [
+    {
+      "feature": "length",
+      "index": 0,
+      "mean_abs_shap": 1.061950063887715,
+      "per_class_mean_abs": {
+        "Weak": 0.3021480740561892,
+        "Moderate": 0.7974357582191005,
+        "Strong": 1.7220330812310178,
+        "Very Strong": 1.4261833420445522
+      }
+    },
+    {
+      "feature": "est_log10_guesses",
+      "index": 29,
+      "mean_abs_shap": 0.5952147007634485,
+      "per_class_mean_abs": {
+        "Weak": 0.9334176774484416,
+        "Moderate": 0.3503216585105207,
+        "Strong": 0.25792537040727137,
+        "Very Strong": 0.8391940966875603
+      }
+    },
+    {
+      "feature": "naive_entropy_bits",
+      "index": 1,
+      "mean_abs_shap": 0.5614711641496033,
+      "per_class_mean_abs": {
+        "Weak": 0.18430801223252397,
+        "Moderate": 0.3517237106137424,
+        "Strong": 0.8083746976608236,
+        "Very Strong": 0.9014782360913232
+      }
+    },
+    {
+      "feature": "shannon_entropy",
+      "index": 7,
+      "mean_abs_shap": 0.42374168695474024,
+      "per_class_mean_abs": {
+        "Weak": 0.08298955244609775,
+        "Moderate": 0.8827271681450948,
+        "Strong": 0.1797647967595549,
+        "Very Strong": 0.5494852304682135
+      }
+    },
+    {
+      "feature": "norm_word_plus_suffix",
+      "index": 18,
+      "mean_abs_shap": 0.2746234918844427,
+      "per_class_mean_abs": {
+        "Weak": 0.566145736863371,
+        "Moderate": 0.0522995833794145,
+        "Strong": 0.1128943573415745,
+        "Very Strong": 0.36715428995341065
+      }
+    },
+    {
+      "feature": "is_alpha_only",
+      "index": 19,
+      "mean_abs_shap": 0.20431924675409874,
+      "per_class_mean_abs": {
+        "Weak": 0.36525204637732045,
+        "Moderate": 0.3660163621281584,
+        "Strong": 0.07680809370909507,
+        "Very Strong": 0.009200484801821101
+      }
+    },
+    {
+      "feature": "trailing_digit_len",
+      "index": 14,
+      "mean_abs_shap": 0.17074269269301784,
+      "per_class_mean_abs": {
+        "Weak": 0.27878703527338805,
+        "Moderate": 0.2516269858511708,
+        "Strong": 0.1017599284521081,
+        "Very Strong": 0.05079682119540424
+      }
+    },
+    {
+      "feature": "uncovered_bruteforce_bits",
+      "index": 30,
+      "mean_abs_shap": 0.11992993206769581,
+      "per_class_mean_abs": {
+        "Weak": 0.16364709090312438,
+        "Moderate": 0.1761379572051689,
+        "Strong": 0.11200916346504043,
+        "Very Strong": 0.02792551669744959
+      }
+    },
+    {
+      "feature": "n_symbol",
+      "index": 5,
+      "mean_abs_shap": 0.11601933759090995,
+      "per_class_mean_abs": {
+        "Weak": 0.36497831256173474,
+        "Moderate": 0.028694290589007628,
+        "Strong": 0.03247578924152185,
+        "Very Strong": 0.03792895797137559
+      }
+    },
+    {
+      "feature": "n_class_transitions",
+      "index": 20,
+      "mean_abs_shap": 0.10035639298578221,
+      "per_class_mean_abs": {
+        "Weak": 0.12658338604510452,
+        "Moderate": 0.09054420400021869,
+        "Strong": 0.07958907750227566,
+        "Very Strong": 0.10470890439552992
+      }
+    },
+    {
+      "feature": "n_digit",
+      "index": 4,
+      "mean_abs_shap": 0.09501351192364199,
+      "per_class_mean_abs": {
+        "Weak": 0.10345909725279974,
+        "Moderate": 0.17645288819390892,
+        "Strong": 0.06664532838099452,
+        "Very Strong": 0.03349673386686482
+      }
+    },
+    {
+      "feature": "dict_char_coverage",
+      "index": 28,
+      "mean_abs_shap": 0.08099781840577028,
+      "per_class_mean_abs": {
+        "Weak": 0.17539447973193212,
+        "Moderate": 0.07098402687186899,
+        "Strong": 0.05731035139635787,
+        "Very Strong": 0.020302415622922128
+      }
+    },
+    {
+      "feature": "has_dob_pattern",
+      "index": 31,
+      "mean_abs_shap": 0.06730721645635397,
+      "per_class_mean_abs": {
+        "Weak": 0.14588224231513838,
+        "Moderate": 0.057789641989317415,
+        "Strong": 0.019524115696161363,
+        "Very Strong": 0.04603286582479874
+      }
+    },
+    {
+      "feature": "has_year_anywhere",
+      "index": 13,
+      "mean_abs_shap": 0.05501161593683416,
+      "per_class_mean_abs": {
+        "Weak": 0.14673362111247842,
+        "Moderate": 0.044706396592140665,
+        "Strong": 0.009855919890127553,
+        "Very Strong": 0.01875052615258998
+      }
+    },
+    {
+      "feature": "longest_alpha_run_len",
+      "index": 35,
+      "mean_abs_shap": 0.05075558182564934,
+      "per_class_mean_abs": {
+        "Weak": 0.05378602199993717,
+        "Moderate": 0.04909868808655301,
+        "Strong": 0.04538302446137338,
+        "Very Strong": 0.054754592754733794
+      }
+    },
+    {
+      "feature": "n_lower",
+      "index": 2,
+      "mean_abs_shap": 0.04863100590959342,
+      "per_class_mean_abs": {
+        "Weak": 0.08009229231004913,
+        "Moderate": 0.03664085388629367,
+        "Strong": 0.020461202570198414,
+        "Very Strong": 0.057329674871832444
+      }
+    },
+    {
+      "feature": "n_upper",
+      "index": 3,
+      "mean_abs_shap": 0.04765821063990612,
+      "per_class_mean_abs": {
+        "Weak": 0.06774878511414863,
+        "Moderate": 0.03417075692695168,
+        "Strong": 0.015383895025411523,
+        "Very Strong": 0.07332940549311266
+      }
+    },
+    {
+      "feature": "ends_with_year",
+      "index": 12,
+      "mean_abs_shap": 0.04185399739584742,
+      "per_class_mean_abs": {
+        "Weak": 0.07299414568381568,
+        "Moderate": 0.016370321540794975,
+        "Strong": 0.07311070426755274,
+        "Very Strong": 0.004940818091226295
+      }
+    },
+    {
+      "feature": "indic_trigram_llr",
+      "index": 34,
+      "mean_abs_shap": 0.038009238337177516,
+      "per_class_mean_abs": {
+        "Weak": 0.05248168659007933,
+        "Moderate": 0.04193838505890259,
+        "Strong": 0.036406929522481125,
+        "Very Strong": 0.021209952177247034
+      }
+    },
+    {
+      "feature": "capitalised_first_only",
+      "index": 17,
+      "mean_abs_shap": 0.035767920322875096,
+      "per_class_mean_abs": {
+        "Weak": 0.06710296772265185,
+        "Moderate": 0.011285769390509813,
+        "Strong": 0.052162114910936606,
+        "Very Strong": 0.012520829267402101
+      }
+    },
+    {
+      "feature": "word_plus_suffix",
+      "index": 16,
+      "mean_abs_shap": 0.035423554912429,
+      "per_class_mean_abs": {
+        "Weak": 0.07104199168893198,
+        "Moderate": 0.03395119797729421,
+        "Strong": 0.01260402147907977,
+        "Very Strong": 0.02409700850441004
+      }
+    },
+    {
+      "feature": "unique_char_ratio",
+      "index": 9,
+      "mean_abs_shap": 0.03288824838523821,
+      "per_class_mean_abs": {
+        "Weak": 0.03702587731040209,
+        "Moderate": 0.021910842787202758,
+        "Strong": 0.01991581301363476,
+        "Very Strong": 0.05270046042971323
+      }
+    },
+    {
+      "feature": "pronounceability_cv_ratio",
+      "index": 37,
+      "mean_abs_shap": 0.03252247913762889,
+      "per_class_mean_abs": {
+        "Weak": 0.04198937868266754,
+        "Moderate": 0.03680189478045213,
+        "Strong": 0.017671714496461693,
+        "Very Strong": 0.03362692859093416
+      }
+    },
+    {
+      "feature": "dict_best_log10_rank",
+      "index": 27,
+      "mean_abs_shap": 0.032209596566372053,
+      "per_class_mean_abs": {
+        "Weak": 0.05121001270132062,
+        "Moderate": 0.02639632890021312,
+        "Strong": 0.029119287588711205,
+        "Very Strong": 0.02211275707524328
+      }
+    },
+    {
+      "feature": "n_classes",
+      "index": 6,
+      "mean_abs_shap": 0.03145887199998409,
+      "per_class_mean_abs": {
+        "Weak": 0.04547809644059695,
+        "Moderate": 0.041465391369488014,
+        "Strong": 0.014022132409430925,
+        "Very Strong": 0.024869867780420465
+      }
+    },
+    {
+      "feature": "digit_unique_ratio",
+      "index": 32,
+      "mean_abs_shap": 0.029338554750619854,
+      "per_class_mean_abs": {
+        "Weak": 0.04274000050655256,
+        "Moderate": 0.04265728040613855,
+        "Strong": 0.01754221195090698,
+        "Very Strong": 0.01441472613888133
+      }
+    },
+    {
+      "feature": "indic_trigram_max_window_llr",
+      "index": 36,
+      "mean_abs_shap": 0.028406871892798034,
+      "per_class_mean_abs": {
+        "Weak": 0.02877985342523122,
+        "Moderate": 0.027916652610884437,
+        "Strong": 0.0274204679770628,
+        "Very Strong": 0.029510513558013676
+      }
+    },
+    {
+      "feature": "common_coverage",
+      "index": 25,
+      "mean_abs_shap": 0.028337378925065423,
+      "per_class_mean_abs": {
+        "Weak": 0.04508838880403588,
+        "Moderate": 0.03356391163274142,
+        "Strong": 0.01975517941331782,
+        "Very Strong": 0.014942035850166575
+      }
+    },
+    {
+      "feature": "max_chunk_repeat",
+      "index": 33,
+      "mean_abs_shap": 0.022301609415762265,
+      "per_class_mean_abs": {
+        "Weak": 0.021408451891038568,
+        "Moderate": 0.016167826431354722,
+        "Strong": 0.02088975034189692,
+        "Very Strong": 0.030740408998758843
+      }
+    },
+    {
+      "feature": "leet_count",
+      "index": 15,
+      "mean_abs_shap": 0.019733306944132587,
+      "per_class_mean_abs": {
+        "Weak": 0.010196106855709028,
+        "Moderate": 0.025069618169683963,
+        "Strong": 0.03723679968787716,
+        "Very Strong": 0.006430703063260201
+      }
+    },
+    {
+      "feature": "indic_coverage",
+      "index": 22,
+      "mean_abs_shap": 0.01731074630134238,
+      "per_class_mean_abs": {
+        "Weak": 0.032686128440963025,
+        "Moderate": 0.012928909628403441,
+        "Strong": 0.014921015805048227,
+        "Very Strong": 0.00870693133095483
+      }
+    },
+    {
+      "feature": "max_repeat_run",
+      "index": 8,
+      "mean_abs_shap": 0.012142564732637463,
+      "per_class_mean_abs": {
+        "Weak": 0.013655397678070585,
+        "Moderate": 0.01064610236064982,
+        "Strong": 0.011468076170325124,
+        "Very Strong": 0.01280068272150432
+      }
+    },
+    {
+      "feature": "longest_sequence_run",
+      "index": 10,
+      "mean_abs_shap": 0.009118890356374323,
+      "per_class_mean_abs": {
+        "Weak": 0.008264979360816748,
+        "Moderate": 0.014670236367380615,
+        "Strong": 0.00763440991024739,
+        "Very Strong": 0.005905935787052537
+      }
+    },
+    {
+      "feature": "longest_keyboard_walk",
+      "index": 11,
+      "mean_abs_shap": 0.008795399687572779,
+      "per_class_mean_abs": {
+        "Weak": 0.010863323987117231,
+        "Moderate": 0.007142190064156845,
+        "Strong": 0.01112696528872281,
+        "Very Strong": 0.006049119410294224
+      }
+    },
+    {
+      "feature": "has_indic_token",
+      "index": 21,
+      "mean_abs_shap": 0.005920053768233628,
+      "per_class_mean_abs": {
+        "Weak": 0.005226290031278041,
+        "Moderate": 0.010233253030116126,
+        "Strong": 0.007345736268650702,
+        "Very Strong": 0.0008749357428896473
+      }
+    },
+    {
+      "feature": "has_common_token",
+      "index": 24,
+      "mean_abs_shap": 0.004064523190474271,
+      "per_class_mean_abs": {
+        "Weak": 0.007633550260943593,
+        "Moderate": 0.0069124199634122,
+        "Strong": 0.001065843100524944,
+        "Very Strong": 0.0006462794370163465
+      }
+    },
+    {
+      "feature": "longest_common_token_len",
+      "index": 26,
+      "mean_abs_shap": 0.0036999489951758733,
+      "per_class_mean_abs": {
+        "Weak": 0.004668486886968215,
+        "Moderate": 0.0021763034493560555,
+        "Strong": 0.0011526832936130328,
+        "Very Strong": 0.00680232235076619
+      }
+    },
+    {
+      "feature": "longest_indic_token_len",
+      "index": 23,
+      "mean_abs_shap": 0.0034780128416072855,
+      "per_class_mean_abs": {
+        "Weak": 0.004225253520552845,
+        "Moderate": 0.0027838457965024947,
+        "Strong": 0.004101276178223391,
+        "Very Strong": 0.002801675871150413
+      }
+    }
+  ],
+  "group_rankings": [
+    {
+      "group": "Length",
+      "indices": [
+        0,
+        1
+      ],
+      "mean_abs_shap_sum": 1.6234212280373181,
+      "per_class_sum": {
+        "Weak": 0.4864560862887132,
+        "Moderate": 1.1491594688328428,
+        "Strong": 2.5304077788918415,
+        "Very Strong": 2.327661578135875
+      }
+    },
+    {
+      "group": "DictFrequency",
+      "indices": [
+        27,
+        28,
+        29,
+        30
+      ],
+      "mean_abs_shap_sum": 0.8283520478032866,
+      "per_class_sum": {
+        "Weak": 1.3236692607848188,
+        "Moderate": 0.6238399714877717,
+        "Strong": 0.45636417285738085,
+        "Very Strong": 0.9095347860831753
+      }
+    },
+    {
+      "group": "Structure",
+      "indices": [
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "mean_abs_shap_sum": 0.6504906068596277,
+      "per_class_sum": {
+        "Weak": 1.1961261286973799,
+        "Moderate": 0.5540971168755956,
+        "Strong": 0.33405766494296163,
+        "Very Strong": 0.5176815169225738
+      }
+    },
+    {
+      "group": "Entropy",
+      "indices": [
+        7
+      ],
+      "mean_abs_shap_sum": 0.42374168695474024,
+      "per_class_sum": {
+        "Weak": 0.08298955244609775,
+        "Moderate": 0.8827271681450948,
+        "Strong": 0.1797647967595549,
+        "Very Strong": 0.5494852304682135
+      }
+    },
+    {
+      "group": "CharClasses",
+      "indices": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "mean_abs_shap_sum": 0.3387809380640356,
+      "per_class_sum": {
+        "Weak": 0.6617565836793292,
+        "Moderate": 0.3174241809656499,
+        "Strong": 0.14898834762755722,
+        "Very Strong": 0.22695463998360596
+      }
+    },
+    {
+      "group": "YearsSuffix",
+      "indices": [
+        12,
+        13,
+        14
+      ],
+      "mean_abs_shap_sum": 0.2676083060256994,
+      "per_class_sum": {
+        "Weak": 0.49851480206968213,
+        "Moderate": 0.31270370398410646,
+        "Strong": 0.1847265526097884,
+        "Very Strong": 0.07448816543922052
+      }
+    },
+    {
+      "group": "IndicNameLikeness",
+      "indices": [
+        34,
+        35,
+        36,
+        37
+      ],
+      "mean_abs_shap_sum": 0.1496941711932538,
+      "per_class_sum": {
+        "Weak": 0.17703694069791526,
+        "Moderate": 0.15575562053679218,
+        "Strong": 0.12688213645737897,
+        "Very Strong": 0.13910198708092866
+      }
+    },
+    {
+      "group": "NumericPatterns",
+      "indices": [
+        31,
+        32,
+        33
+      ],
+      "mean_abs_shap_sum": 0.11894738062273608,
+      "per_class_sum": {
+        "Weak": 0.2100306947127295,
+        "Moderate": 0.1166147488268107,
+        "Strong": 0.05795607798896526,
+        "Very Strong": 0.09118800096243893
+      }
+    },
+    {
+      "group": "RepeatsSequences",
+      "indices": [
+        8,
+        9,
+        10
+      ],
+      "mean_abs_shap_sum": 0.054149703474249994,
+      "per_class_sum": {
+        "Weak": 0.05894625434928943,
+        "Moderate": 0.047227181515233196,
+        "Strong": 0.03901829909420727,
+        "Very Strong": 0.07140707893827009
+      }
+    },
+    {
+      "group": "CommonTokens",
+      "indices": [
+        24,
+        25,
+        26
+      ],
+      "mean_abs_shap_sum": 0.036101851110715566,
+      "per_class_sum": {
+        "Weak": 0.05739042595194769,
+        "Moderate": 0.042652635045509674,
+        "Strong": 0.021973705807455793,
+        "Very Strong": 0.02239063763794911
+      }
+    },
+    {
+      "group": "IndicLexicon",
+      "indices": [
+        21,
+        22,
+        23
+      ],
+      "mean_abs_shap_sum": 0.026708812911183294,
+      "per_class_sum": {
+        "Weak": 0.04213767199279391,
+        "Moderate": 0.02594600845502206,
+        "Strong": 0.02636802825192232,
+        "Very Strong": 0.012383542944994892
+      }
+    },
+    {
+      "group": "Leetspeak",
+      "indices": [
+        15
+      ],
+      "mean_abs_shap_sum": 0.019733306944132587,
+      "per_class_sum": {
+        "Weak": 0.010196106855709028,
+        "Moderate": 0.025069618169683963,
+        "Strong": 0.03723679968787716,
+        "Very Strong": 0.006430703063260201
+      }
+    },
+    {
+      "group": "KeyboardWalk",
+      "indices": [
+        11
+      ],
+      "mean_abs_shap_sum": 0.008795399687572779,
+      "per_class_sum": {
+        "Weak": 0.010863323987117231,
+        "Moderate": 0.007142190064156845,
+        "Strong": 0.01112696528872281,
+        "Very Strong": 0.006049119410294224
+      }
+    }
+  ],
+  "figures": {
+    "top_features_bar": "reports/shap_top_features_bar.png",
+    "beeswarm": "reports/shap_summary_beeswarm.png",
+    "group_importance": "reports/shap_group_importance.png"
+  },
+  "elapsed_s": 8.78
+}
