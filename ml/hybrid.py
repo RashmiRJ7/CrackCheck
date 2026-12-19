@@ -194,6 +194,36 @@ def _resolve_cap_index(rule: dict[str, Any]) -> int:
     return 0
 
 
+def compute_trailing_random_len(raw: str, has_dob_pattern: float, trailing_digit_len: int) -> int:
+    """Count non-stem, non-separator, non-digit/DOB trailing characters (D4 guardrail)."""
+    n = len(raw)
+    if n == 0:
+        return 0
+    # Strip trailing digits (or separated date tail when has_dob_pattern == 1).
+    end = n
+    if has_dob_pattern == 1.0:
+        while end > 0 and (features._is_ascii_digit(raw[end - 1]) or raw[end - 1] in ("-", "/", ".")):
+            end -= 1
+    else:
+        end = max(0, n - trailing_digit_len)
+    if end == 0:
+        return 0
+    # Walk the leading alphabetic / clean-leet stem (allow single-char leet inside word).
+    norm_clean = _norm_leet_single_digits(raw[:end])
+    stem_end = 0
+    while stem_end < len(norm_clean) and features._is_ascii_lower(norm_clean[stem_end]):
+        stem_end += 1
+    # Allow at most 1 trailing separator symbol between stem and numeric/DOB tail.
+    sep_end = stem_end
+    if end < n and sep_end < end and not features._is_ascii_letter(raw[sep_end]) and not features._is_ascii_digit(raw[sep_end]):
+        sep_end += 1
+    # Also handle single trailing '@'/'$' directly preceding a digit (consumed by norm_clean above).
+    if stem_end > 0 and end < n and raw[stem_end - 1] in ("@", "$"):
+        sep_end = max(sep_end, stem_end)
+    rem = end - sep_end
+    return rem if rem > 0 else 0
+
+
 def evaluate_rules(
     password: str,
     rules_json: dict[str, Any] | None,
@@ -216,8 +246,21 @@ def evaluate_rules(
     lex_sets = prepared_lex_sets if prepared_lex_sets is not None else prepare_lexicon_sets(lexicon_json)
 
     tokens4, alpha_segs, exact_known = compute_token_stats(raw, 4, lex_sets)
+    whole_indic = any(len(t) >= 4 and t in lex_sets["indic"] for t in tokens4)
+    whole_common = any(len(t) >= 4 and t in lex_sets["common"] for t in tokens4)
     feat_map["alpha_segment_count"] = _f32(float(alpha_segs))
     feat_map["exact_known_token"] = _f32(1.0 if exact_known else 0.0)
+    feat_map["whole_indic_token"] = _f32(1.0 if whole_indic else 0.0)
+    feat_map["whole_common_token"] = _f32(1.0 if whole_common else 0.0)
+    feat_map["trailing_random_len"] = _f32(
+        float(
+            compute_trailing_random_len(
+                raw,
+                feat_map.get("has_dob_pattern", 0.0),
+                int(feat_map.get("trailing_digit_len", 0.0)),
+            )
+        )
+    )
 
     rule_cap_index = 3
     rule_reasons: list[dict[str, str]] = []
@@ -231,16 +274,24 @@ def evaluate_rules(
             token_cache[min_len] = extract_whole_tokens(raw, min_len)
         whole_tokens = token_cache[min_len]
         rtype = str(rule.get("pattern_type") or "")
+        allow_phonetic = bool(rule.get("allow_phonetic_fallback"))
+        phonetic_ok = (
+            allow_phonetic
+            and feat_map["alpha_segment_count"] == _f32(1.0)
+            and feat_map["is_multiword_passphrase"] == _f32(0.0)
+            and feat_map["indic_trigram_max_window_llr"] >= _f32(0.6)
+            and feat_map["pronounceability_cv_ratio"] >= _f32(0.5)
+        )
 
         matched = False
         if rtype == "lexicon_plus_year":
             has_tok = any(len(t) >= min_len and t in lex_sets["union"] for t in whole_tokens)
-            matched = has_tok and (
+            matched = (has_tok or phonetic_ok) and (
                 feat_map["has_year_anywhere"] == _f32(1.0) or bool(_YEAR_RE.search(raw))
             )
         elif rtype == "lexicon_plus_suffix":
             has_tok = any(len(t) >= min_len and t in lex_sets["union"] for t in whole_tokens)
-            matched = has_tok and feat_map["norm_word_plus_suffix"] == _f32(1.0)
+            matched = (has_tok or phonetic_ok) and feat_map["norm_word_plus_suffix"] == _f32(1.0)
         elif rtype == "pure_alpha_cap":
             matched = feat_map["is_alpha_only"] == _f32(1.0)
         elif rtype == "dob_pattern":

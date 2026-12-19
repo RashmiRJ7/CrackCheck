@@ -34,9 +34,35 @@ def _is_valid_token(tok: str) -> bool:
     return len(tok) >= 4 and all("a" <= ch <= "z" for ch in tok)
 
 
-def split_lexicon(full_path: Path, out_path: Path, seed: int, ratio: float) -> int:
+def _load_preserved_seen(preserve_path: Path | None) -> tuple[dict[str, set[str]], set[str]]:
+    if preserve_path is None or not preserve_path.exists():
+        return {cat: set() for cat in CATEGORY_ORDER}, set()
+    with preserve_path.open("r", encoding="utf-8") as fh:
+        existing = json.load(fh)
+    existing_cats = existing.get("categories") or {}
+    preserved_seen: dict[str, set[str]] = {}
+    all_seen: set[str] = set()
+    for cat in CATEGORY_ORDER:
+        toks = {str(t).lower() for t in existing_cats.get(cat, []) if _is_valid_token(str(t).lower())}
+        preserved_seen[cat] = toks
+        all_seen.update(toks)
+    return preserved_seen, all_seen
+
+
+def split_lexicon(
+    full_path: Path,
+    out_path: Path,
+    seed: int,
+    ratio: float,
+    preserve_from: Path | None = None,
+    prev_full_path: Path | None = None,
+    force: bool = False,
+) -> int:
     if not (0.0 < ratio < 1.0):
         print(f"ERROR: --ratio must be between 0 and 1, got {ratio}", file=sys.stderr)
+        return 1
+    if out_path.exists() and not force and preserve_from is None:
+        print(f"ABORT: {out_path} already exists. Pass --force to overwrite.", file=sys.stderr)
         return 1
 
     with full_path.open("r", encoding="utf-8") as fh:
@@ -46,6 +72,31 @@ def split_lexicon(full_path: Path, out_path: Path, seed: int, ratio: float) -> i
     if not isinstance(raw_cats, dict):
         print("ERROR: missing 'categories' object in full lexicon.", file=sys.stderr)
         return 1
+
+    preserved_seen, all_prev_seen = _load_preserved_seen(preserve_from)
+    prev_full_by_cat: dict[str, set[str]] = {cat: set() for cat in CATEGORY_ORDER}
+    if prev_full_path is not None and prev_full_path.exists():
+        with prev_full_path.open("r", encoding="utf-8") as fh:
+            prev_full_data = json.load(fh)
+        prev_cats = prev_full_data.get("categories") or {}
+        for cat in CATEGORY_ORDER:
+            prev_full_by_cat[cat] = {
+                str(t).lower() for t in prev_cats.get(cat, []) if _is_valid_token(str(t).lower())
+            }
+
+    # Optional frozen metadata preserved when updating an existing shared/lexicon.json in place
+    existing_common_tokens: list[str] = []
+    existing_common_meta: dict[str, object] = dict(COMMON_TOKENS_META)
+    existing_status = "common_tokens is EMPTY until Dataset v1 is built"
+    if preserve_from is not None and preserve_from.exists():
+        with preserve_from.open("r", encoding="utf-8") as fh:
+            existing_shared = json.load(fh)
+        if isinstance(existing_shared.get("common_tokens"), list):
+            existing_common_tokens = [str(t) for t in existing_shared["common_tokens"]]
+        if isinstance(existing_shared.get("common_tokens_meta"), dict):
+            existing_common_meta = dict(existing_shared["common_tokens_meta"])
+        if isinstance(existing_shared.get("_status"), str):
+            existing_status = existing_shared["_status"]
 
     full_by_cat: dict[str, list[str]] = {}
     seen_by_cat: dict[str, list[str]] = {}
@@ -66,27 +117,47 @@ def split_lexicon(full_path: Path, out_path: Path, seed: int, ratio: float) -> i
             return 1
 
         full_by_cat[cat] = cleaned
-        shuffled = list(cleaned)
-        rng = random.Random(seed)
-        rng.shuffle(shuffled)
+        if preserve_from is not None and preserve_from.exists():
+            kept_seen = [t for t in cleaned if t in preserved_seen[cat]]
+            if prev_full_path is not None and prev_full_path.exists():
+                kept_held = [
+                    t for t in cleaned if (t in prev_full_by_cat[cat] and t not in preserved_seen[cat])
+                ]
+                new_tokens = [t for t in cleaned if t not in prev_full_by_cat[cat]]
+            else:
+                # Conservative fallback: only split tokens if none were previously assigned
+                kept_held = [t for t in cleaned if t not in preserved_seen[cat]]
+                new_tokens = []
+            rng = random.Random(f"{seed}:{cat}")
+            rng.shuffle(new_tokens)
+            n_new_seen = round(ratio * len(new_tokens))
+            seen_by_cat[cat] = sorted(kept_seen + new_tokens[:n_new_seen])
+            held_by_cat[cat] = sorted(kept_held + new_tokens[n_new_seen:])
+        else:
+            shuffled = list(cleaned)
+            rng = random.Random(seed)
+            rng.shuffle(shuffled)
 
-        n_seen = round(ratio * len(shuffled))
-        seen_by_cat[cat] = sorted(shuffled[:n_seen])
-        held_by_cat[cat] = sorted(shuffled[n_seen:])
+            n_seen = round(ratio * len(shuffled))
+            seen_by_cat[cat] = sorted(shuffled[:n_seen])
+            held_by_cat[cat] = sorted(shuffled[n_seen:])
 
     all_full_list = [tok for cat in CATEGORY_ORDER for tok in full_by_cat[cat]]
     if len(set(all_full_list)) != len(all_full_list):
         print("ERROR: duplicate tokens found across categories in full lexicon.", file=sys.stderr)
         return 1
 
+    all_new_held = {tok for cat in CATEGORY_ORDER for tok in held_by_cat[cat]}
+    filtered_common = [t for t in existing_common_tokens if t not in all_new_held]
+
     payload = {
         "schema_version": "1.0",
         "split_ratio": ratio,
         "split_seed": int(seed),
         "categories": seen_by_cat,
-        "common_tokens": [],
-        "common_tokens_meta": COMMON_TOKENS_META,
-        "_status": "common_tokens is EMPTY until Dataset v1 is built",
+        "common_tokens": filtered_common,
+        "common_tokens_meta": existing_common_meta,
+        "_status": existing_status,
     }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,8 +234,35 @@ def main() -> None:
         default=Path("shared/lexicon.json"),
         help="Path to output seen lexicon (default: shared/lexicon.json).",
     )
+    parser.add_argument(
+        "--preserve-from",
+        type=Path,
+        default=None,
+        help="Optional existing shared/lexicon.json whose seen assignments are preserved.",
+    )
+    parser.add_argument(
+        "--prev-full",
+        type=Path,
+        default=None,
+        help="Optional prior data/lexicon_full.json snapshot so prior held-out tokens stay held-out.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow overwriting an existing output lexicon file.",
+    )
     args = parser.parse_args()
-    raise SystemExit(split_lexicon(args.full, args.out, args.seed, args.ratio))
+    raise SystemExit(
+        split_lexicon(
+            args.full,
+            args.out,
+            args.seed,
+            args.ratio,
+            preserve_from=args.preserve_from,
+            prev_full_path=args.prev_full,
+            force=args.force,
+        )
+    )
 
 
 if __name__ == "__main__":

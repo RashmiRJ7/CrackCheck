@@ -49,6 +49,7 @@ XGB_08_PARAMS: dict[str, Any] = {
     "max_depth": 10,
     "learning_rate": 0.1,
     "min_child_weight": 10,
+    "reg_lambda": 1.0,
     "subsample": 0.8,
     "colsample_bytree": 0.8,
     "tree_method": "hist",
@@ -66,7 +67,10 @@ def fmt_f32(val: float) -> float:
 
 
 def train_xgb_08(
-    X_train: np.ndarray, y_train: np.ndarray, params: dict[str, Any] | None = None
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    params: dict[str, Any] | None = None,
+    sample_weight: np.ndarray | None = None,
 ) -> XGBClassifier:
     resolved = dict(XGB_08_PARAMS)
     if params:
@@ -74,7 +78,10 @@ def train_xgb_08(
             if k in resolved:
                 resolved[k] = v
     model = XGBClassifier(**resolved)
-    model.fit(X_train, y_train)
+    if sample_weight is not None:
+        model.fit(X_train, y_train, sample_weight=sample_weight)
+    else:
+        model.fit(X_train, y_train)
     return model
 
 
@@ -166,6 +173,7 @@ def build_xgb_model_dict(
                     "max_depth",
                     "learning_rate",
                     "min_child_weight",
+                    "reg_lambda",
                     "subsample",
                     "colsample_bytree",
                     "tree_method",
@@ -249,12 +257,14 @@ def run_export(args: argparse.Namespace) -> int:
     expected_val_f1: float | None = None
     strength: str | None = args.strength
     chosen_params: dict[str, Any] | None = None
+    sample_weight_profile = "uniform"
     if summary_path.exists():
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         tuning_winner = (summary.get("hyperparam_tuning") or {}).get("winner")
         if tuning_winner and args.strength is None:
             strength = str(tuning_winner["strength"])
             chosen_params = dict(tuning_winner["params"])
+            sample_weight_profile = str(tuning_winner.get("sample_weight_profile") or "uniform")
             expected_val_f1 = float(tuning_winner["val_all"]["macro_f1"])
         else:
             if strength is None:
@@ -266,11 +276,17 @@ def run_export(args: argparse.Namespace) -> int:
     X_train_aug, y_train_aug, aug_meta = train_final.get_augmented_train_arrays(
         strength, cache_dir=args.cache_dir, seed=42
     )
-    model = train_xgb_08(X_train_aug, y_train_aug, params=chosen_params)
+    sw = train_final.build_sample_weights(
+        y_train_aug, sample_weight_profile, n_orig=aug_meta.get("n_orig")
+    )
+    model = train_xgb_08(X_train_aug, y_train_aug, params=chosen_params, sample_weight=sw)
     val_lib_probs = model.predict_proba(X_val)
     val_lib_pred = np.argmax(val_lib_probs, axis=1)
     val_f1 = float(f1_score(y_val, val_lib_pred, labels=[0, 1, 2, 3], average="macro", zero_division=0))
-    print(f"Retrained XGBoost ({strength} aug, n={len(y_train_aug)}, params={chosen_params or XGB_08_PARAMS}): val macro-F1 = {val_f1:.6f}")
+    print(
+        f"Retrained XGBoost ({strength} aug, sw={sample_weight_profile}, n={len(y_train_aug)}, "
+        f"params={chosen_params or XGB_08_PARAMS}): val macro-F1 = {val_f1:.6f}"
+    )
 
     if expected_val_f1 is not None and abs(val_f1 - expected_val_f1) > VAL_F1_TOLERANCE:
         print(

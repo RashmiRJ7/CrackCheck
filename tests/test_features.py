@@ -497,3 +497,53 @@ def test_v12_new_features_and_failure_cases() -> None:
     assert v_strong[IDX["n_class_transitions"]] > 0.75
     assert v_strong[IDX["has_dob_pattern"]] == 0.0
 
+
+def test_phase_a_dp_segmentation_and_phonetic_discount() -> None:
+    """Verify boundary-aware DP segmentation and phonetic discount on unseen Indic stems."""
+    empty_lex: dict[str, set[str]] = {"indic": set(), "common": set()}
+    empty_dict: dict[str, object] = {"ranks": {}, "max_tok": 0}
+    trig = features.load_indic_trigrams()
+
+    # Cross-boundary short leet token ('@be' -> 'abe') must not steal chars from 'bengaluru'
+    cross_dict = {"ranks": {"meena": 15375, "abe": 694, "bengal": 3017}, "max_tok": 6}
+    v_cross = features.extract(
+        "Meena@Bengaluru1995", lexicon=empty_lex, dict_ranks=cross_dict, indic_trigrams=trig
+    )
+    # DP covers 'meena' (5) + 'bengal' (6) = 11/19, beating greedy 'meena' (5) + 'abe' (3) = 8/19
+    assert v_cross[IDX["dict_char_coverage"]] == pytest.approx(float(np.float32(11.0 / 19.0)), abs=1e-6)
+
+    # Unseen Indic stem + year gets phonetic discount (much lower than brute-force ~20/85)
+    v_unseen_yr = features.extract(
+        "Belagavi@2005", lexicon=empty_lex, dict_ranks=empty_dict, indic_trigrams=trig
+    )
+    assert v_unseen_yr[IDX["dict_char_coverage"]] == 0.0
+    assert v_unseen_yr[IDX["est_log10_guesses"]] < 9.5
+    assert v_unseen_yr[IDX["uncovered_bruteforce_bits"]] < 45.0
+
+    # Unseen Indic stem + medium suffix splits at '@' instead of failing clean-case check
+    v_unseen_med = features.extract(
+        "Vidyadheesh@aB3x", lexicon=empty_lex, dict_ranks=empty_dict, indic_trigrams=trig
+    )
+    assert v_unseen_med[IDX["est_log10_guesses"]] < 16.0
+    assert v_unseen_med[IDX["uncovered_bruteforce_bits"]] < 50.0
+
+    # Unseen Indic stem + long random suffix (D4) keeps high entropy from random tail
+    v_unseen_d4 = features.extract(
+        "Vidyadheesh@aB3xK9!mZ", lexicon=empty_lex, dict_ranks=empty_dict, indic_trigrams=trig
+    )
+    assert v_unseen_d4[IDX["est_log10_guesses"]] > 20.0
+    assert v_unseen_d4[IDX["uncovered_bruteforce_bits"]] > 70.0
+
+    # Non-pronounceable random string and mixed-case random string are NOT discounted
+    v_rand = features.extract(
+        "xkqzvptm@2005", lexicon=empty_lex, dict_ranks=empty_dict, indic_trigrams=trig
+    )
+    assert v_rand[IDX["est_log10_guesses"]] > 17.0
+    assert v_rand[IDX["uncovered_bruteforce_bits"]] > 70.0
+
+    v_mixed = features.extract(
+        "aBcDeFgHiJ", lexicon=empty_lex, dict_ranks=empty_dict, indic_trigrams=trig
+    )
+    assert v_mixed[IDX["uncovered_bruteforce_bits"]] == v_mixed[IDX["naive_entropy_bits"]]
+
+

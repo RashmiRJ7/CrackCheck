@@ -869,6 +869,52 @@ def _load_sanity_exclusions(seen_passwords: set[str]) -> int:
     return added
 
 
+def _load_frozen_test_exclusions(out_dir: Path, seen_passwords: set[str]) -> int:
+    """Exclude all existing frozen test CSV passwords when rebuilding train/val only."""
+    frozen_names = (
+        "test_general.csv",
+        "test_freq_weak.csv",
+        "test_indic_seen.csv",
+        "test_indic_heldout.csv",
+        "test_general_v2.csv",
+        "test_indic_heldout_v2.csv",
+        "test_indic_heldout_v3.csv",
+    )
+    added = 0
+    for name in frozen_names:
+        p = out_dir / name
+        if not p.exists():
+            continue
+        with p.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                pw = row.get("password")
+                if pw and pw not in seen_passwords:
+                    seen_passwords.add(pw)
+                    added += 1
+    return added
+
+
+def _stratified_train_val_split(
+    rows: list[dict[str, Any]], rng: random.Random
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split rows into 90% train / 10% val stratified by tier (for --train-val-only)."""
+    by_tier: dict[str, list[dict[str, Any]]] = {t: [] for t in TIER_ORDER}
+    for r in rows:
+        by_tier[r["tier"]].append(r)
+
+    train: list[dict[str, Any]] = []
+    val: list[dict[str, Any]] = []
+    for t in TIER_ORDER:
+        bucket = list(by_tier[t])
+        bucket.sort(key=lambda r: r["password"])
+        rng.shuffle(bucket)
+        m = len(bucket)
+        n_val = round(0.11 * m)
+        val.extend(bucket[:n_val])
+        train.extend(bucket[n_val:])
+    return train, val
+
+
 def _generate_seen_indic_pattern_rows(
     seen_tokens: list[str],
     held_out_set: set[str],
@@ -878,7 +924,7 @@ def _generate_seen_indic_pattern_rows(
     rng: random.Random,
     target_n: int = 10000,
 ) -> list[dict[str, Any]]:
-    """Generate seen-only synthetic Indic pattern rows (DOBs, pure-alpha, leet+chunks, D4 passphrases)."""
+    """Generate seen-only synthetic Indic pattern rows balanced across Weak/Moderate/Strong/Very Strong."""
     if not seen_tokens or target_n <= 0:
         return []
     inv_leet: dict[str, list[str]] = {}
@@ -887,28 +933,52 @@ def _generate_seen_indic_pattern_rows(
     for k in inv_leet:
         inv_leet[k].sort()
 
+    def _apply_leet(tok: str, min_k: int = 1, max_k: int = 3) -> str:
+        elig = [i for i, ch in enumerate(tok) if ch in inv_leet]
+        if not elig:
+            return tok
+        k = min(len(elig), rng.randint(min_k, max_k))
+        chosen = set(rng.sample(elig, k))
+        out = "".join(rng.choice(inv_leet[ch]) if i in chosen else ch for i, ch in enumerate(tok))
+        if rng.random() < 0.6 and "a" <= out[0] <= "z":
+            out = out[0].upper() + out[1:]
+        return out
+
+    def _pick_sep(stem: str, allow_empty: bool = True) -> str:
+        # Avoid creating double symbol boundaries (e.g. '@-') when a leeted stem ends in a symbol.
+        if stem and not features._is_ascii_letter(stem[-1]) and not features._is_ascii_digit(stem[-1]):
+            return ""
+        pool = ("", "@", "_", "!", "#", "-", ".") if allow_empty else ("@", "_", "!", "#", "-", ".")
+        return rng.choice(pool)
+
     seps = ("", "@", "_", "!", "#", "-", ".")
+    lower_digits = "abcdefghijklmnopqrstuvwxyz0123456789"
+    lower_only = "abcdefghijklmnopqrstuvwxyz"
+    digits_only = "0123456789"
     long_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_+="
     med_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$_-"
     families = (
         "pure_alpha",
         "word_year",
         "word_dob",
+        "word_leet_weak",
         "word_leet_chunks",
-        "word_medium",
+        "word_moderate_digits",
+        "word_strong_med_suffix",
+        "word_strong_alnum_suffix",
         "word_strong_bridge",
         "word_long_random",
         "multiword_passphrase",
     )
     rows: list[dict[str, Any]] = []
     attempts = 0
-    max_attempts = target_n * 20
+    max_attempts = target_n * 25
     while len(rows) < target_n and attempts < max_attempts:
         fam = families[attempts % len(families)]
         attempts += 1
         tok = rng.choice(seen_tokens)
         base = tok[0].upper() + tok[1:] if rng.random() < 0.6 else tok
-        sep = rng.choice(seps)
+        sep = _pick_sep(base, allow_empty=True)
 
         if fam == "pure_alpha":
             if 6 <= len(tok) <= 14:
@@ -934,42 +1004,67 @@ def _generate_seen_indic_pattern_rows(
                 dsep = rng.choice(("-", "/", "."))
                 dob = f"{dd}{dsep}{mm}{dsep}{yyyy}"
             pw = f"{base}{sep}{dob}"
-        elif fam == "word_leet_chunks":
-            elig = [i for i, ch in enumerate(tok) if ch in inv_leet]
-            if elig:
-                k = min(len(elig), rng.randint(1, 3))
-                chosen = set(rng.sample(elig, k))
-                leeted = "".join(rng.choice(inv_leet[ch]) if i in chosen else ch for i, ch in enumerate(tok))
+        elif fam == "word_leet_weak":
+            # True Weak: leeted seen Indic word + single optional separator + year / DOB / 1-4 digits
+            leeted = _apply_leet(tok, 1, 2)
+            lsep = _pick_sep(leeted, allow_empty=True)
+            tail_kind = rng.random()
+            if tail_kind < 0.45:
+                tail = str(rng.randint(1970, 2026))
+            elif tail_kind < 0.75:
+                tail = "".join(rng.choice(digits_only) for _ in range(rng.randint(2, 4)))
             else:
-                leeted = tok
-            if rng.random() < 0.6 and "a" <= leeted[0] <= "z":
-                leeted = leeted[0].upper() + leeted[1:]
+                dd = f"{rng.randint(1, 28):02d}"
+                mm = f"{rng.randint(1, 12):02d}"
+                yyyy = f"{rng.randint(1970, 2020):04d}"
+                tail = f"{dd}{mm}{yyyy}"
+            pw = f"{leeted}{lsep}{tail}"
+        elif fam == "word_leet_chunks":
+            leeted = _apply_leet(tok, 1, 3)
+            lsep = _pick_sep(leeted, allow_empty=False)
             tail_kind = rng.random()
             if tail_kind < 0.35:
-                d1, d2, d3 = rng.choice("0123456789"), rng.choice("0123456789"), rng.choice("0123456789")
+                d1, d2, d3 = rng.choice(digits_only), rng.choice(digits_only), rng.choice(digits_only)
                 tail = d1 * 4 + (d2 + d3) * 2
             elif tail_kind < 0.70:
-                c = "".join(rng.choice("0123456789") for _ in range(rng.randint(2, 3)))
+                c = "".join(rng.choice(digits_only) for _ in range(rng.randint(2, 3)))
                 tail = c * rng.randint(2, 3)
             else:
-                d1, d2 = rng.choice("0123456789"), rng.choice("0123456789")
+                d1, d2 = rng.choice(digits_only), rng.choice(digits_only)
                 tail = d1 * rng.randint(3, 5) + d2 * rng.randint(2, 4)
-            pw = f"{leeted}{sep or rng.choice(('@', '_', '!', '#'))}{tail}"
-        elif fam == "word_medium":
-            suf = "".join(rng.choice(med_chars) for _ in range(rng.randint(5, 8)))
-            pw = f"{base}{sep}{suf}"
-        elif fam == "word_strong_bridge":
-            # 4-5 mixed random chars after Indic stem or 9-10 char mixed random string (Strong tier bridge)
-            if rng.random() < 0.6:
-                bsep = rng.choice(("#", "!", "@", "_"))
-                suf = "".join(rng.choice(long_chars) for _ in range(rng.randint(4, 5)))
-                pw = f"{base[:8]}{bsep}{suf}"
+            pw = f"{leeted}{lsep}{tail}"
+        elif fam == "word_moderate_digits":
+            # True Moderate boundary: Indic word + sep + 5-7 non-DOB random digits or short 2-3 char mixed suffix
+            msep = rng.choice(("", "@", "_", "!", "#"))
+            if rng.random() < 0.55:
+                tail = "".join(rng.choice(digits_only) for _ in range(rng.randint(5, 7)))
             else:
-                pw = "".join(rng.choice(long_chars) for _ in range(rng.randint(9, 10)))
+                tail = "".join(rng.choice(med_chars) for _ in range(rng.randint(2, 3)))
+            pw = f"{base}{msep}{tail}"
+        elif fam == "word_strong_med_suffix":
+            # True Strong boundary: Indic word + sep + 3-4 mixed random chars (oracle ~10^8-10^10 guesses)
+            ssep = rng.choice(("#", "!", "@", "_", "-", ""))
+            suf = "".join(rng.choice(med_chars) for _ in range(rng.randint(3, 4)))
+            pw = f"{base}{ssep}{suf}"
+        elif fam == "word_strong_alnum_suffix":
+            # True Strong boundary: Indic word + sep + 4-5 lowercase/alnum random chars
+            ssep = rng.choice(("", "@", "_", "-", "#"))
+            if rng.random() < 0.5:
+                suf = "".join(rng.choice(lower_digits) for _ in range(rng.randint(4, 5)))
+            else:
+                suf = "".join(rng.choice(lower_only) for _ in range(rng.randint(4, 5)))
+            pw = f"{base}{ssep}{suf}"
+        elif fam == "word_strong_bridge":
+            # Strong bridge: shorter Indic stem + sep + 4-5 mixed random chars
+            bsep = rng.choice(("#", "!", "@", "_"))
+            suf = "".join(rng.choice(long_chars) for _ in range(rng.randint(3, 5)))
+            pw = f"{base[:8]}{bsep}{suf}"
         elif fam == "word_long_random":
+            # D4 hard negative (Very Strong): Indic word + >= 9 mixed random chars
             suf = "".join(rng.choice(long_chars) for _ in range(rng.randint(9, 16)))
             pw = f"{base}{sep}{suf}"
         else:
+            # D4 hard negative (Very Strong): 4-5 uncorrelated multi-word passphrase
             words = [rng.choice(seen_tokens) for _ in range(rng.randint(4, 5))]
             psep = rng.choice(("-", "_", " ", "."))
             pw = psep.join(words)
@@ -991,7 +1086,7 @@ def run_build(args: argparse.Namespace) -> int:
     shared_lex_path = Path("shared/lexicon.json")
     manifest_path = Path("data/test_manifest.json")
 
-    if not args.dry_run and manifest_path.exists():
+    if not args.dry_run and not args.train_val_only and manifest_path.exists():
         existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         existing_hashes = existing_manifest.get("sha256_hashes")
         if isinstance(existing_hashes, dict) and len(existing_hashes) > 0 and not args.force:
@@ -1024,6 +1119,12 @@ def run_build(args: argparse.Namespace) -> int:
     sanity_excluded = _load_sanity_exclusions(seen_passwords)
     if sanity_excluded > 0:
         print(f"Excluded {sanity_excluded} sanity_benchmark passwords before reading raw sources.")
+    if args.train_val_only:
+        frozen_excluded = _load_frozen_test_exclusions(out_dir, seen_passwords)
+        print(
+            f"[train-val-only] Excluded {frozen_excluded} existing frozen test passwords "
+            "before reading raw sources (frozen test CSVs remain untouched)."
+        )
     pools: dict[str, list[dict[str, Any]]] = {}
     dataset_sources: list[dict[str, Any]] = []
 
@@ -1066,7 +1167,7 @@ def run_build(args: argparse.Namespace) -> int:
         max_held_len=max_held_len,
         seen_passwords=seen_passwords,
         rng=rng,
-        target_n=10000,
+        target_n=16000,
     )
     pools["synthetic_indic"] = kept_raw_indic + extra_indic_rows
     print(
@@ -1079,6 +1180,83 @@ def run_build(args: argparse.Namespace) -> int:
         print(f"WARNING: {w}")
 
     _oracle_label_all(sampled_rows, sorted(full_tokens), args.workers)
+
+    if args.train_val_only:
+        # Leave all 7 frozen test CSVs and their manifest SHA256 hashes completely untouched.
+        balanced, bal_dropped = _balance_tiers(sampled_rows, rng)
+        dropped["tier_balance"] = bal_dropped
+        train_raw, val_raw = _stratified_train_val_split(balanced, rng)
+        train_rows, leak_train = _filter_leakage(train_raw, held_out_set, min_held_len, max_held_len)
+        val_rows, leak_val = _filter_leakage(val_raw, held_out_set, min_held_len, max_held_len)
+        dropped["leak_train"] = leak_train
+        dropped["leak_val"] = leak_val
+
+        common_tokens, n_train_real_rows, n_candidates = _build_common_tokens(train_rows, held_out_set)
+        if not args.dry_run:
+            updated_lex = dict(shared_lex_data)
+            updated_meta = dict(updated_lex.get("common_tokens_meta") or {})
+            updated_meta["n_train_real_rows"] = n_train_real_rows
+            updated_meta["n_candidates"] = n_candidates
+            updated_lex["common_tokens"] = common_tokens
+            updated_lex["common_tokens_meta"] = updated_meta
+            updated_lex["_status"] = f"populated by ml/build_dataset.py --train-val-only (seed={args.seed}, n={args.n})"
+            with shared_lex_path.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(updated_lex, indent=2) + "\n")
+
+        train_sorted = _write_split_csv(out_dir / "train.csv", train_rows)
+        val_sorted = _write_split_csv(out_dir / "val.csv", val_rows)
+
+        if not args.dry_run and manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            counts = dict(manifest.get("counts") or {})
+            counts["train"] = len(train_sorted)
+            counts["val"] = len(val_sorted)
+            manifest["counts"] = counts
+            td = dict(manifest.get("tier_distribution") or {})
+            td["train"] = _tier_counts(train_sorted)
+            td["val"] = _tier_counts(val_sorted)
+            manifest["tier_distribution"] = td
+            dm = dict(manifest.get("dropped") or {})
+            dm["leak_train"] = leak_train
+            dm["leak_val"] = leak_val
+            dm["tier_balance"] = bal_dropped
+            manifest["dropped"] = dm
+            with manifest_path.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(manifest, indent=2) + "\n")
+
+        # Verify zero held-out leaks in train/val and zero overlap with all frozen test CSVs
+        leak_hits = 0
+        for s_rows in (train_sorted, val_sorted):
+            for r in s_rows:
+                norm = features.normalise_leet(r["password"])
+                if _contains_held_out(norm, held_out_set, min_held_len, max_held_len):
+                    leak_hits += 1
+        train_set = {r["password"] for r in train_sorted}
+        val_set = {r["password"] for r in val_sorted}
+        assert train_set.isdisjoint(val_set), "Overlap between rebuilt train and val!"
+        assert leak_hits == 0, f"Leak filter failed: {leak_hits} held-out hits in train/val!"
+        bad_ct = [t for t in common_tokens if (t in held_out_set) or not VALID_COMMON_TOKEN_RE.match(t)]
+        assert not bad_ct, f"Invalid or leaked common_tokens: {bad_ct[:5]}"
+
+        print("\n=== TRAIN/VAL-ONLY SUMMARY ===")
+        print(f"seed={args.seed} | n_target={args.n} | bal_dropped={bal_dropped} | leak_train={leak_train} | leak_val={leak_val}")
+        for split_name, s_rows in (("train", train_sorted), ("val", val_sorted)):
+            tc = _tier_counts(s_rows)
+            parts = [
+                f"{t}={tc[t]} ({(100.0 * tc[t] / len(s_rows)) if s_rows else 0.0:.1f}%)"
+                for t in TIER_ORDER
+            ]
+            print(f"  {split_name:<6s} (n={len(s_rows)}): " + ", ".join(parts))
+            ind_rows = [r for r in s_rows if r["source"] == "synthetic_indic"]
+            itc = _tier_counts(ind_rows)
+            iparts = [
+                f"{t}={itc[t]} ({(100.0 * itc[t] / len(ind_rows)) if ind_rows else 0.0:.1f}%)"
+                for t in TIER_ORDER
+            ]
+            print(f"    synthetic_indic (n={len(ind_rows)}): " + ", ".join(iparts))
+        print(f"common_tokens: count={len(common_tokens)} (train_real_rows={n_train_real_rows}, candidates={n_candidates})")
+        print(f"Total runtime: {time.perf_counter() - t_start:.2f}s")
+        return 0
 
     # 5. Weak-by-frequency test set (10% of sampled seclists_top1m ranks 1-20000)
     freq_pool = [r for r in sampled_rows if r["source"] == "seclists_top1m" and r["rank"] <= 20000]
@@ -1207,6 +1385,11 @@ def main() -> None:
         "--dry-run",
         action="store_true",
         help="Write only into --out-dir; never touch shared/lexicon.json or data/test_manifest.json.",
+    )
+    parser.add_argument(
+        "--train-val-only",
+        action="store_true",
+        help="Rebuild only train.csv and val.csv while preserving all frozen test CSVs and hashes.",
     )
     parser.add_argument(
         "--force",

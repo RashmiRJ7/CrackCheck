@@ -18,6 +18,7 @@ import numpy as np
 FEATURE_SPEC_VERSION: str = "1.2"
 MAX_LEN: int = 128
 DICT_RANK_SENTINEL: float = 6.0
+_LOG10_2: float = math.log10(2.0)
 _FACTORIALS: tuple[int, ...] = (1, 1, 2, 6, 24, 120, 720)
 _DAYS_IN_MONTH: tuple[int, ...] = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _VOWELS: frozenset[str] = frozenset(("a", "e", "i", "o", "u"))
@@ -472,12 +473,147 @@ def _char_pool_size(text: str) -> int:
     )
 
 
+def _is_separator(ch: str) -> bool:
+    return not _is_ascii_letter(ch) and not _is_ascii_digit(ch)
+
+
+def _is_clean_case_span(raw: str, start: int, end: int) -> bool:
+    has_up = False
+    has_lo = False
+    non_first_up = False
+    for k in range(start, end):
+        ch = raw[k]
+        if _is_ascii_upper(ch):
+            has_up = True
+            if k > start:
+                non_first_up = True
+        elif _is_ascii_lower(ch):
+            has_lo = True
+    return not (has_up and has_lo and non_first_up)
+
+
+def _score_phonetic_run(run_norm: str, indic_trigrams: dict[str, Any]) -> tuple[float, float, float]:
+    rlen = len(run_norm)
+    if rlen < 2:
+        return 0.0, 0.0, 0.0
+    llr_map: dict[str, float] = indic_trigrams.get("llr") or {}
+    default_llr = float(indic_trigrams.get("default_llr", 0.0))
+    padded = f"^{run_norm}$"
+    count = len(padded) - 2
+    tri_vals: list[float] = []
+    total = 0.0
+    for idx in range(count):
+        val = llr_map.get(padded[idx : idx + 3], default_llr)
+        tri_vals.append(val)
+        total += val
+    mean_llr = total / count
+
+    if count <= 4:
+        max_win_llr = mean_llr
+    else:
+        win_sum = tri_vals[0] + tri_vals[1] + tri_vals[2] + tri_vals[3]
+        max_sum = win_sum
+        for idx in range(4, count):
+            win_sum += tri_vals[idx] - tri_vals[idx - 4]
+            if win_sum > max_sum:
+                max_sum = win_sum
+        max_win_llr = max_sum / 4.0
+
+    cv_pairs = 0
+    for idx in range(rlen - 1):
+        v1 = run_norm[idx] in _VOWELS
+        v2 = run_norm[idx + 1] in _VOWELS
+        if v1 != v2:
+            cv_pairs += 1
+    cv_ratio = cv_pairs / (rlen - 1)
+    return mean_llr, max_win_llr, cv_ratio
+
+
+def _eval_phonetic_span(
+    raw: str,
+    norm_clean: str,
+    start: int,
+    end: int,
+    indic_trigrams: dict[str, Any],
+) -> tuple[int, int, float, bool] | None:
+    s = start
+    e = end
+    # Trim trailing '@'/'$' when directly followed by a digit (e.g. 'Belagavi@2005').
+    while e > s and e < len(raw) and raw[e - 1] in ("@", "$") and _is_ascii_digit(raw[e]):
+        e -= 1
+    rlen = e - s
+    if rlen < 5 or not _is_clean_case_span(raw, s, e):
+        return None
+    leet_n = 0
+    for k in range(s, e):
+        if raw[k] in LEET_MAP or not _is_ascii_letter(raw[k]):
+            leet_n += 1
+    if leet_n > 2:
+        return None
+    mean_llr, max_win_llr, cv_ratio = _score_phonetic_run(norm_clean[s:e], indic_trigrams)
+    if ((mean_llr >= 0.45) or (mean_llr >= 0.25 and max_win_llr >= 0.9)) and cv_ratio >= 0.5:
+        prior_bits = 12.0 + 0.5 * (rlen - 5)
+        if prior_bits > 16.0:
+            prior_bits = 16.0
+        return (s, e, prior_bits, leet_n > 0)
+    return None
+
+
+def _find_phonetic_stems(
+    raw: str,
+    indic_trigrams: dict[str, Any] | None,
+) -> list[tuple[int, int, float, bool]]:
+    if not raw or not indic_trigrams or not indic_trigrams.get("llr"):
+        return []
+    norm_clean = _norm_leet_single_digits(raw)
+    n = len(norm_clean)
+    stems: list[tuple[int, int, float, bool]] = []
+    i = 0
+    while i < n:
+        if _is_ascii_lower(norm_clean[i]):
+            j = i + 1
+            while j < n and _is_ascii_lower(norm_clean[j]):
+                j += 1
+            split_points = [k for k in range(i, j) if raw[k] in ("@", "$")]
+            has_word_boundary = any(
+                k > i
+                and k + 1 < j
+                and _is_ascii_lower(raw[k - 1])
+                and _is_ascii_upper(raw[k + 1])
+                for k in split_points
+            )
+            whole = (
+                None
+                if has_word_boundary
+                else _eval_phonetic_span(raw, norm_clean, i, j, indic_trigrams)
+            )
+            if whole is not None:
+                stems.append(whole)
+            elif split_points:
+                parts: list[int] = [i]
+                for k in split_points:
+                    parts.append(k)
+                    parts.append(k + 1)
+                parts.append(j)
+                for p_idx in range(0, len(parts), 2):
+                    sub_stem = _eval_phonetic_span(
+                        raw, norm_clean, parts[p_idx], parts[p_idx + 1], indic_trigrams
+                    )
+                    if sub_stem is not None:
+                        stems.append(sub_stem)
+            i = j
+        else:
+            i += 1
+    return stems
+
+
 def compute_dict_and_estimator(
     raw: str,
     norm: str,
     lower_raw: str,
     dict_ranks: dict[str, Any],
     lexicon: dict[str, Any] | None = None,
+    indic_trigrams: dict[str, Any] | None = None,
 ) -> tuple[float, float, float, float]:
     """Compute (dict_best_log10_rank, dict_char_coverage, est_log10_guesses, uncovered_bruteforce_bits)."""
     n = len(raw)
@@ -509,27 +645,39 @@ def compute_dict_and_estimator(
         return r
 
     pool_all = _char_pool_size(raw)
-    bf_char_log10 = math.log10(pool_all) if pool_all > 1 else math.log10(2.0)
+    bf_char_log10 = math.log10(pool_all) if pool_all > 1 else _LOG10_2
+
+    stems = _find_phonetic_stems(raw, indic_trigrams)
+    stem_by_start: dict[int, tuple[int, float, bool]] = {s: (e, pb, has_lt) for s, e, pb, has_lt in stems}
 
     best_log10_rank = DICT_RANK_SENTINEL
-    est_seg_log10 = 0.0
-    n_segs = 0
-    uncovered_chars: list[str] = []
+    inf = 1e18
 
-    i = 0
-    while i < n:
-        best_gain = 0.0
-        best_len = 0
-        best_cost = 0.0
+    # DP pass 1: boundary-aware minimum-cost segmentation for est_log10_guesses
+    dp_cost: list[float] = [inf] * (n + 1)
+    dp_cost[0] = 0.0
+    dp_prev: list[int] = [0] * (n + 1)
+    dp_kind: list[int] = [0] * (n + 1)
+    dp_seg_cost: list[float] = [0.0] * (n + 1)
+
+    for i in range(n):
+        base = dp_cost[i]
+        # 0) Uncovered single character
+        c0 = base + bf_char_log10
+        if c0 < dp_cost[i + 1]:
+            dp_cost[i + 1] = c0
+            dp_prev[i + 1] = i
+            dp_kind[i + 1] = 0
+            dp_seg_cost[i + 1] = 0.0
 
         # 1) Year (4 digits 1900..2099)
         if i + 4 <= n and _is_year_window(raw, i):
             cost = math.log10(200.0)
-            gain = 4.0 * bf_char_log10 - cost
-            if gain > best_gain:
-                best_gain = gain
-                best_len = 4
-                best_cost = cost
+            if cost < 4.0 * bf_char_log10 and base + cost < dp_cost[i + 4]:
+                dp_cost[i + 4] = base + cost
+                dp_prev[i + 4] = i
+                dp_kind[i + 4] = 1
+                dp_seg_cost[i + 4] = cost
 
         # 2) Repeat run >= 3 in raw
         r_len = 1
@@ -537,11 +685,11 @@ def compute_dict_and_estimator(
             r_len += 1
         if r_len >= 3:
             cost = math.log10((pool_all if pool_all > 2 else 2) * r_len)
-            gain = r_len * bf_char_log10 - cost
-            if gain > best_gain:
-                best_gain = gain
-                best_len = r_len
-                best_cost = cost
+            if cost < r_len * bf_char_log10 and base + cost < dp_cost[i + r_len]:
+                dp_cost[i + r_len] = base + cost
+                dp_prev[i + r_len] = i
+                dp_kind[i + r_len] = 2
+                dp_seg_cost[i + r_len] = cost
 
         # 3) Monotonic sequence run >= 3 on lower_raw
         if i + 3 <= n:
@@ -565,18 +713,20 @@ def compute_dict_and_estimator(
                         break
                 if s_len >= 3:
                     cost = math.log10(26.0 * s_len)
-                    gain = s_len * bf_char_log10 - cost
-                    if gain > best_gain:
-                        best_gain = gain
-                        best_len = s_len
-                        best_cost = cost
+                    if cost < s_len * bf_char_log10 and base + cost < dp_cost[i + s_len]:
+                        dp_cost[i + s_len] = base + cost
+                        dp_prev[i + s_len] = i
+                        dp_kind[i + s_len] = 3
+                        dp_seg_cost[i + s_len] = cost
 
-        # 4) Lexicon-aware dictionary substring match len >= 3 on norm (longest down to 3)
+        # 4) Lexicon-aware dictionary substring match len >= 3 on norm
         if max_tok >= 3:
             lim = n - i
             if max_tok < lim:
                 lim = max_tok
             for length in range(lim, 2, -1):
+                if length <= 4 and (_is_separator(raw[i]) or _is_separator(raw[i + length - 1])):
+                    continue
                 rank = _lookup_rank(norm[i : i + length], length)
                 if rank is not None:
                     lr = math.log10(rank)
@@ -595,53 +745,109 @@ def compute_dict_and_estimator(
                             has_lt = True
                     pen = (0.45 if (has_up and has_lo) else 0.0) + (0.6 if has_lt else 0.0)
                     cost = lr + pen
-                    gain = length * bf_char_log10 - cost
-                    if gain > best_gain:
-                        best_gain = gain
-                        best_len = length
-                        best_cost = cost
+                    if cost < length * bf_char_log10 and base + cost < dp_cost[i + length]:
+                        dp_cost[i + length] = base + cost
+                        dp_prev[i + length] = i
+                        dp_kind[i + length] = 4
+                        dp_seg_cost[i + length] = cost
 
-        if best_len > 0:
-            est_seg_log10 += best_cost
-            n_segs += 1
-            i += best_len
+        # 5) Unseen phonetic Indic stem discount (len >= 5, clean case, <= 2 leet)
+        stem_info = stem_by_start.get(i)
+        if stem_info is not None:
+            s_end, prior_bits, has_lt = stem_info
+            cost = prior_bits * _LOG10_2 + (0.6 if has_lt else 0.0)
+            if cost < (s_end - i) * bf_char_log10 and base + cost < dp_cost[s_end]:
+                dp_cost[s_end] = base + cost
+                dp_prev[s_end] = i
+                dp_kind[s_end] = 5
+                dp_seg_cost[s_end] = cost
+
+    est_seg_log10 = 0.0
+    n_segs = 0
+    uncovered_chars: list[str] = []
+    bt = n
+    while bt > 0:
+        prev = dp_prev[bt]
+        if dp_kind[bt] == 0:
+            uncovered_chars.append(raw[prev])
         else:
-            uncovered_chars.append(raw[i])
-            i += 1
+            est_seg_log10 += dp_seg_cost[bt]
+            n_segs += 1
+        bt = prev
 
-    # Pure longest-first non-overlapping dictionary scan for coverage and remainder bits
-    f1_covered = 0
-    f1_uncov_chars: list[str] = []
-    if max_tok >= 3:
-        j = 0
-        while j < n:
-            found = 0
+    # DP pass 2: boundary-aware max-coverage dictionary/lexicon scan (tie-break: lower rank sum)
+    cov_dp: list[int] = [-1] * (n + 1)
+    rank_dp: list[float] = [inf] * (n + 1)
+    c_prev: list[int] = [0] * (n + 1)
+    c_matched: list[bool] = [False] * (n + 1)
+    cov_dp[0] = 0
+    rank_dp[0] = 0.0
+
+    for j in range(n):
+        if cov_dp[j] > cov_dp[j + 1] or (
+            cov_dp[j] == cov_dp[j + 1] and rank_dp[j] < rank_dp[j + 1]
+        ):
+            cov_dp[j + 1] = cov_dp[j]
+            rank_dp[j + 1] = rank_dp[j]
+            c_prev[j + 1] = j
+            c_matched[j + 1] = False
+        if max_tok >= 3:
             lim = n - j
             if max_tok < lim:
                 lim = max_tok
             for length in range(lim, 2, -1):
+                if length <= 4 and (_is_separator(raw[j]) or _is_separator(raw[j + length - 1])):
+                    continue
                 rank = _lookup_rank(norm[j : j + length], length)
                 if rank is not None:
                     lr = math.log10(rank)
                     if lr < best_log10_rank:
                         best_log10_rank = lr
-                    found = length
-                    break
-            if found > 0:
-                f1_covered += found
-                j += found
-            else:
-                f1_uncov_chars.append(raw[j])
-                j += 1
-    else:
-        f1_uncov_chars = list(raw)
+                    next_cov = cov_dp[j] + length
+                    next_rank = rank_dp[j] + lr
+                    if next_cov > cov_dp[j + length] or (
+                        next_cov == cov_dp[j + length] and next_rank < rank_dp[j + length]
+                    ):
+                        cov_dp[j + length] = next_cov
+                        rank_dp[j + length] = next_rank
+                        c_prev[j + length] = j
+                        c_matched[j + length] = True
 
-    dict_char_coverage = f1_covered / n
+    dict_mask: list[bool] = [False] * n
+    cbt = n
+    while cbt > 0:
+        prev = c_prev[cbt]
+        if c_matched[cbt]:
+            for k in range(prev, cbt):
+                dict_mask[k] = True
+        cbt = prev
+
+    dict_char_coverage = cov_dp[n] / n
+
+    # Phonetic stem discount on uncovered_bruteforce_bits (does NOT inflate dict_char_coverage)
+    phonetic_bits = 0.0
+    phon_mask: list[bool] = [False] * n
+    for s_start, s_end, prior_bits, _has_lt in stems:
+        uncov_in: list[int] = []
+        for k in range(s_start, s_end):
+            if not dict_mask[k]:
+                uncov_in.append(k)
+        if len(uncov_in) >= 4:
+            phonetic_bits += prior_bits * (len(uncov_in) / (s_end - s_start))
+            for k in uncov_in:
+                phon_mask[k] = True
+
+    f1_uncov_chars: list[str] = []
+    for k in range(n):
+        if not dict_mask[k] and not phon_mask[k]:
+            f1_uncov_chars.append(raw[k])
+
     if f1_uncov_chars:
         pool_uncov = _char_pool_size("".join(f1_uncov_chars))
-        uncovered_bruteforce_bits = len(f1_uncov_chars) * math.log2(pool_uncov) if pool_uncov > 0 else 0.0
+        rem_bits = len(f1_uncov_chars) * math.log2(pool_uncov) if pool_uncov > 0 else 0.0
     else:
-        uncovered_bruteforce_bits = 0.0
+        rem_bits = 0.0
+    uncovered_bruteforce_bits = phonetic_bits + rem_bits
 
     if uncovered_chars:
         pool_u = _char_pool_size("".join(uncovered_chars))
@@ -705,37 +911,7 @@ def compute_indic_extended(
     if rlen < 2:
         return 0.0, rlen, 0.0, 0.0
 
-    llr_map: dict[str, float] = indic_trigrams.get("llr") or {}
-    default_llr = float(indic_trigrams.get("default_llr", 0.0))
-    padded = f"^{best_run}$"
-    count = len(padded) - 2
-    tri_vals: list[float] = []
-    total = 0.0
-    for idx in range(count):
-        val = llr_map.get(padded[idx : idx + 3], default_llr)
-        tri_vals.append(val)
-        total += val
-    mean_llr = total / count
-
-    if count <= 4:
-        max_win_llr = mean_llr
-    else:
-        win_sum = tri_vals[0] + tri_vals[1] + tri_vals[2] + tri_vals[3]
-        max_sum = win_sum
-        for idx in range(4, count):
-            win_sum += tri_vals[idx] - tri_vals[idx - 4]
-            if win_sum > max_sum:
-                max_sum = win_sum
-        max_win_llr = max_sum / 4.0
-
-    cv_pairs = 0
-    for idx in range(rlen - 1):
-        v1 = best_run[idx] in _VOWELS
-        v2 = best_run[idx + 1] in _VOWELS
-        if v1 != v2:
-            cv_pairs += 1
-    cv_ratio = cv_pairs / (rlen - 1)
-
+    mean_llr, max_win_llr, cv_ratio = _score_phonetic_run(best_run, indic_trigrams)
     return mean_llr, rlen, max_win_llr, cv_ratio
 
 
@@ -994,7 +1170,7 @@ def extract(
     common_coverage = common_covered / n
 
     dict_rank, dict_cov, est_guesses, uncov_bits = compute_dict_and_estimator(
-        raw, norm, lower_raw, resolved_dict, lex
+        raw, norm, lower_raw, resolved_dict, lex, resolved_trig
     )
     has_dob_pattern = compute_has_dob_pattern(raw)
     digit_unique_ratio = (len(distinct_digits) / n_digit) if n_digit > 0 else 0.0

@@ -27,13 +27,21 @@
 
     const prepared = assets.preparedModel;
 
-    const lexicon = root.CrackFeatures.prepareLexicon(assets.lexicon);
-    const dictRanks = root.CrackFeatures.prepareDictRanks(
-      assets.dictRanks || {}
-    );
-    const indicTrigrams = root.CrackFeatures.prepareIndicTrigrams(
-      assets.indicTrigrams || {}
-    );
+    if (!assets.preparedLexicon) {
+      assets.preparedLexicon = root.CrackFeatures.prepareLexicon(assets.lexicon);
+    }
+    if (!assets.preparedDictRanks) {
+      assets.preparedDictRanks = root.CrackFeatures.prepareDictRanks(assets.dictRanks || {});
+    }
+    if (!assets.preparedIndicTrigrams) {
+      assets.preparedIndicTrigrams = root.CrackFeatures.prepareIndicTrigrams(
+        assets.indicTrigrams || {}
+      );
+    }
+
+    const lexicon = assets.preparedLexicon;
+    const dictRanks = assets.preparedDictRanks;
+    const indicTrigrams = assets.preparedIndicTrigrams;
 
     const features = root.CrackFeatures.extract(
       password,
@@ -56,11 +64,18 @@
       typeof root.CrackRules.evaluate === "function" &&
       assets.rules
     ) {
+      if (
+        !assets.preparedRuleLexSets &&
+        typeof root.CrackRules.prepareLexiconSets === "function"
+      ) {
+        assets.preparedRuleLexSets = root.CrackRules.prepareLexiconSets(assets.lexicon);
+      }
       const ruleResult = root.CrackRules.evaluate(
         password,
         assets.rules,
         assets.lexicon,
-        features
+        features,
+        assets.preparedRuleLexSets
       );
 
       if (ruleResult && Array.isArray(ruleResult.ruleReasons)) {

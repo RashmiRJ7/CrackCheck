@@ -338,7 +338,13 @@ Fields per `RuleObject`:
 | `min_token_length` | `int` | Minimum `4` for lexicon/token-based rules |
 | `enabled` | `bool` | Toggle flag |
 | `regex` | `string` *(optional)* | ASCII regex pattern (`fullmatch` in Python / anchored `^...$` in JS) used by `feature_regex_cap` |
-| `conditions` | `object` *(optional)* | Map of feature name -> `{ "op": "==\|!=\|<\|<=\|>\|>=", "value": float }` or `{ "op": "between", "min": float, "max": float }`, plus optional `"any_of"` predicates; all numeric thresholds compared as `float32` / `Math.fround()` |
+| `conditions` | `object` *(optional)* | Map of feature name -> `{ "op": "==\|!=\|<\|<=\|>\|>=", "value": float }` or `{ "op": "between", "min": float, "max": float }`, plus optional `"any_of"` / `"all_of"` predicates; all numeric thresholds compared as `float32` / `Math.fround()` |
+
+> **Revision Note (`schema_version: "1.2.1"`, Amendment A5):** `ml/hybrid.py` and `extension/lib/rules.js` additionally compute six derived rule-only keys (`is_multiword_passphrase`, `alpha_segment_count`, `exact_known_token`, `whole_indic_token`, `whole_common_token`, `trailing_random_len`) and support opt-in `allow_phonetic_fallback: true` on `lexicon_plus_year`, `lexicon_plus_suffix`, and `feature_regex_cap`. Known-token condition branches inside `R02` MUST gate on `whole_indic_token` / `whole_common_token` rather than substring features (`has_indic_token`) so `allow_phonetic_fallback` cannot leak into non-phonetic branches. `R04B_LEET_OR_NAME_SHORT_PATTERNED_TAIL` is retained with `"enabled": false` to preserve Amendment A1 Policy Cap 3.
+>
+> **Revision Note (`schema_version: "1.2.2"`, Amendment A6):** Added `R03B_PURE_ALPHA_KNOWN_LONG` (`pure_alpha_cap`, `max_tier: "Weak"`, `max_tier_id: 0`) for single pure-alphabetic strings of length `15..20` with `is_multiword_passphrase == 0`, `alpha_segment_count == 1`, `n_upper <= 1`, `est_log10_guesses < 5.5`, `uncovered_bruteforce_bits < 10.0`, and `indic_coverage >= 0.85`. No new condition keys or engine code changes required.
+>
+> **Revision Note (`schema_version: "1.2.3"`, Amendment A7):** Added a no-symbol phonetic branch inside `R02_KNOWN_TOKEN_SHORT_NUMERIC` (`n_symbol == 0`, `norm_word_plus_suffix == 1`, `indic_trigram_llr >= 1.5`, `indic_trigram_max_window_llr >= 2.0`, `pronounceability_cv_ratio >= 0.5`, `trailing_digit_len <= 4`, `uncovered_bruteforce_bits < 36.0`, `est_log10_guesses < 7.5`) to catch lowercase unseen Indic `name + 1..4 digits` passwords. No new condition keys or engine code changes required.
 
 ---
 

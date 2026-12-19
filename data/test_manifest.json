@@ -49,8 +49,8 @@
     }
   ],
   "counts": {
-    "train": 90747,
-    "val": 11399,
+    "train": 111107,
+    "val": 13710,
     "test_general": 12088,
     "test_freq_weak": 2000,
     "test_indic_seen": 3000,
@@ -64,22 +64,22 @@
     "over_128": 0,
     "empty": 1,
     "duplicates": 14385,
-    "leak_train": 5962,
-    "leak_val": 689,
-    "tier_balance": 122294
+    "leak_train": 5804,
+    "leak_val": 739,
+    "tier_balance": 119812
   },
   "tier_distribution": {
     "train": {
-      "Weak": 32286,
-      "Moderate": 18048,
-      "Strong": 10261,
-      "Very Strong": 30152
+      "Weak": 39271,
+      "Moderate": 20430,
+      "Strong": 12628,
+      "Very Strong": 38778
     },
     "val": {
-      "Weak": 4061,
-      "Moderate": 2254,
-      "Strong": 1284,
-      "Very Strong": 3800
+      "Weak": 4852,
+      "Moderate": 2526,
+      "Strong": 1549,
+      "Very Strong": 4783
     },
     "test_general": {
       "Weak": 4355,

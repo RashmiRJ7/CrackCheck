@@ -311,15 +311,65 @@
     return hit;
   }
 
-  function evaluate(password, rulesJson, lexiconJson, featuresVector) {
+  function computeTrailingRandomLen(raw, hasDobPattern, trailingDigitLen) {
+    const n = raw.length;
+    if (n === 0) return 0;
+    let end = n;
+    if (hasDobPattern === 1.0) {
+      while (
+        end > 0 &&
+        (isAsciiDigitCode(raw.charCodeAt(end - 1)) ||
+          raw[end - 1] === "-" ||
+          raw[end - 1] === "/" ||
+          raw[end - 1] === ".")
+      ) {
+        end -= 1;
+      }
+    } else {
+      end = Math.max(0, n - trailingDigitLen);
+    }
+    if (end === 0) return 0;
+    const normClean = normLeetSingleDigits(raw.slice(0, end));
+    let stemEnd = 0;
+    while (stemEnd < normClean.length && isAsciiLowerCode(normClean.charCodeAt(stemEnd))) {
+      stemEnd += 1;
+    }
+    let sepEnd = stemEnd;
+    if (
+      end < n &&
+      sepEnd < end &&
+      !isAsciiLetterCode(raw.charCodeAt(sepEnd)) &&
+      !isAsciiDigitCode(raw.charCodeAt(sepEnd))
+    ) {
+      sepEnd += 1;
+    }
+    if (stemEnd > 0 && end < n && (raw[stemEnd - 1] === "@" || raw[stemEnd - 1] === "$")) {
+      if (stemEnd > sepEnd) sepEnd = stemEnd;
+    }
+    const rem = end - sepEnd;
+    return rem > 0 ? rem : 0;
+  }
+
+  function evaluate(password, rulesJson, lexiconJson, featuresVector, preparedLexSets) {
     const rules = rulesJson && Array.isArray(rulesJson.rules) ? rulesJson.rules : [];
     const raw = sanitizeAndCap(password);
     const featMap = buildFeatureMap(raw, featuresVector, lexiconJson);
-    const lexSets = buildLexiconSets(lexiconJson);
+    const lexSets = preparedLexSets || buildLexiconSets(lexiconJson);
 
     const stats4 = computeTokenStats(raw, 4, lexSets);
+    const wholeIndic = hasAnyWholeToken(stats4.tokens, lexSets.indic, 4);
+    const wholeCommon = hasAnyWholeToken(stats4.tokens, lexSets.common, 4);
     featMap.alpha_segment_count = Math.fround(stats4.alphaSegments);
     featMap.exact_known_token = Math.fround(stats4.exactKnown ? 1.0 : 0.0);
+    featMap.whole_indic_token = Math.fround(wholeIndic ? 1.0 : 0.0);
+    featMap.whole_common_token = Math.fround(wholeCommon ? 1.0 : 0.0);
+    featMap.trailing_random_len = Math.fround(
+      computeTrailingRandomLen(
+        raw,
+        featMap.has_dob_pattern || 0.0,
+        Math.trunc(featMap.trailing_digit_len || 0.0)
+      )
+    );
 
     let ruleCapIndex = 3;
     const ruleReasons = [];
@@ -335,15 +385,22 @@
       }
       const wholeTokens = tokenCache[minLen];
       const type = String(rule.pattern_type || "");
+      const allowPhonetic = Boolean(rule.allow_phonetic_fallback);
+      const phoneticOk =
+        allowPhonetic &&
+        featMap.alpha_segment_count === Math.fround(1.0) &&
+        featMap.is_multiword_passphrase === Math.fround(0.0) &&
+        featMap.indic_trigram_max_window_llr >= Math.fround(0.6) &&
+        featMap.pronounceability_cv_ratio >= Math.fround(0.5);
 
       let patternMatched = false;
       if (type === "lexicon_plus_year") {
         patternMatched =
-          hasAnyWholeToken(wholeTokens, lexSets.union, minLen) &&
+          (hasAnyWholeToken(wholeTokens, lexSets.union, minLen) || phoneticOk) &&
           (featMap.has_year_anywhere === Math.fround(1.0) || /(?:19\d{2}|20\d{2})/.test(raw));
       } else if (type === "lexicon_plus_suffix") {
         patternMatched =
-          hasAnyWholeToken(wholeTokens, lexSets.union, minLen) &&
+          (hasAnyWholeToken(wholeTokens, lexSets.union, minLen) || phoneticOk) &&
           featMap.norm_word_plus_suffix === Math.fround(1.0);
       } else if (type === "pure_alpha_cap") {
         patternMatched = featMap.is_alpha_only === Math.fround(1.0);
@@ -399,6 +456,7 @@
 
   const api = {
     TIERS,
+    prepareLexiconSets: buildLexiconSets,
     evaluate,
     extractWholeTokens,
     isMultiwordPassphrase,

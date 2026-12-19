@@ -1,11 +1,12 @@
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.2.3",
   "cap_semantics": "final_tier = min(ml_tier, min_triggered_max_tier); if downgraded, set confidence = null",
   "rules": [
     {
       "id": "R01_KNOWN_TOKEN_SIMPLE",
-      "description": "Contains a single known Indian or common password word combined with a 4-digit calendar year.",
+      "description": "Contains a single known or Indic-like word combined with a 4-digit calendar year.",
       "pattern_type": "lexicon_plus_year",
+      "allow_phonetic_fallback": true,
       "max_tier": "Weak",
       "max_tier_id": 0,
       "min_token_length": 4,
@@ -13,17 +14,35 @@
       "conditions": {
         "is_multiword_passphrase": { "op": "==", "value": 0.0 },
         "alpha_segment_count": { "op": "==", "value": 1.0 },
-        "exact_known_token": { "op": "==", "value": 1.0 },
-        "uncovered_bruteforce_bits": { "op": "<", "value": 30.0 },
         "n_digit": { "op": "==", "value": 4.0 },
         "n_symbol": { "op": "<=", "value": 2.0 },
-        "length": { "op": "<=", "value": 22.0 }
+        "length": { "op": "<=", "value": 22.0 },
+        "trailing_random_len": { "op": "==", "value": 0.0 },
+        "any_of": [
+          {
+            "all_of": [
+              { "exact_known_token": { "op": "==", "value": 1.0 } },
+              { "uncovered_bruteforce_bits": { "op": "<", "value": 30.0 } }
+            ]
+          },
+          {
+            "all_of": [
+              { "norm_word_plus_suffix": { "op": "==", "value": 1.0 } },
+              { "indic_trigram_llr": { "op": ">=", "value": 0.5 } },
+              { "indic_trigram_max_window_llr": { "op": ">=", "value": 0.9 } },
+              { "pronounceability_cv_ratio": { "op": ">=", "value": 0.5 } },
+              { "n_symbol": { "op": "<=", "value": 1.0 } },
+              { "n_upper": { "op": "<=", "value": 1.0 } }
+            ]
+          }
+        ]
       }
     },
     {
       "id": "R02_KNOWN_TOKEN_SHORT_NUMERIC",
-      "description": "Contains a known Indian or common password word followed only by a short or repeated numeric suffix.",
+      "description": "Contains a single known or Indic-like word followed only by a short or repeated numeric suffix.",
       "pattern_type": "lexicon_plus_suffix",
+      "allow_phonetic_fallback": true,
       "max_tier": "Weak",
       "max_tier_id": 0,
       "min_token_length": 4,
@@ -31,14 +50,60 @@
       "conditions": {
         "is_multiword_passphrase": { "op": "==", "value": 0.0 },
         "alpha_segment_count": { "op": "==", "value": 1.0 },
-        "uncovered_bruteforce_bits": { "op": "<", "value": 25.0 },
         "trailing_digit_len": { "op": ">=", "value": 1.0 },
-        "any_of": [
-          { "trailing_digit_len": { "op": "<=", "value": 4.0 } },
+        "trailing_random_len": { "op": "==", "value": 0.0 },
+        "n_upper": { "op": "<=", "value": 1.0 },
+        "n_symbol": { "op": "<=", "value": 1.0 },
+        "length": { "op": "<=", "value": 22.0 },
+        "all_of": [
           {
-            "all_of": [
-              { "digit_unique_ratio": { "op": "<=", "value": 0.2 } },
-              { "max_repeat_run": { "op": ">=", "value": 4.0 } }
+            "any_of": [
+              { "trailing_digit_len": { "op": "<=", "value": 4.0 } },
+              {
+                "all_of": [
+                  { "digit_unique_ratio": { "op": "<=", "value": 0.25 } },
+                  { "max_repeat_run": { "op": ">=", "value": 4.0 } }
+                ]
+              }
+            ]
+          },
+          {
+            "any_of": [
+              {
+                "all_of": [
+                  { "whole_indic_token": { "op": "==", "value": 1.0 } },
+                  { "uncovered_bruteforce_bits": { "op": "<", "value": 25.0 } }
+                ]
+              },
+              {
+                "all_of": [
+                  { "whole_common_token": { "op": "==", "value": 1.0 } },
+                  { "common_coverage": { "op": ">=", "value": 0.5 } },
+                  { "uncovered_bruteforce_bits": { "op": "<", "value": 20.0 } }
+                ]
+              },
+              {
+                "all_of": [
+                  { "n_symbol": { "op": "==", "value": 1.0 } },
+                  { "indic_trigram_llr": { "op": ">=", "value": 0.75 } },
+                  { "indic_trigram_max_window_llr": { "op": ">=", "value": 1.1 } },
+                  { "pronounceability_cv_ratio": { "op": ">=", "value": 0.55 } },
+                  { "trailing_digit_len": { "op": "<=", "value": 4.0 } },
+                  { "uncovered_bruteforce_bits": { "op": "<", "value": 48.0 } }
+                ]
+              },
+              {
+                "all_of": [
+                  { "n_symbol": { "op": "==", "value": 0.0 } },
+                  { "norm_word_plus_suffix": { "op": "==", "value": 1.0 } },
+                  { "indic_trigram_llr": { "op": ">=", "value": 1.5 } },
+                  { "indic_trigram_max_window_llr": { "op": ">=", "value": 2.0 } },
+                  { "pronounceability_cv_ratio": { "op": ">=", "value": 0.5 } },
+                  { "trailing_digit_len": { "op": "<=", "value": 4.0 } },
+                  { "uncovered_bruteforce_bits": { "op": "<", "value": 36.0 } },
+                  { "est_log10_guesses": { "op": "<", "value": 7.5 } }
+                ]
+              }
             ]
           }
         ]
@@ -65,7 +130,7 @@
           },
           {
             "any_of": [
-              { "uncovered_bruteforce_bits": { "op": "<", "value": 45.0 } },
+              { "uncovered_bruteforce_bits": { "op": "<", "value": 35.0 } },
               { "has_indic_token": { "op": "==", "value": 1.0 } },
               {
                 "all_of": [
@@ -77,6 +142,25 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "id": "R03B_PURE_ALPHA_KNOWN_LONG",
+      "description": "Uses only alphabetic characters (length 15-20) overwhelmingly covered by known Indic tokens with low estimated guesses.",
+      "pattern_type": "pure_alpha_cap",
+      "max_tier": "Weak",
+      "max_tier_id": 0,
+      "min_token_length": 4,
+      "enabled": true,
+      "conditions": {
+        "is_alpha_only": { "op": "==", "value": 1.0 },
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "length": { "op": "between", "min": 15.0, "max": 20.0 },
+        "n_upper": { "op": "<=", "value": 1.0 },
+        "est_log10_guesses": { "op": "<", "value": 5.5 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 10.0 },
+        "indic_coverage": { "op": ">=", "value": 0.85 }
       }
     },
     {
@@ -103,6 +187,51 @@
       }
     },
     {
+      "id": "R04B_LEET_OR_NAME_SHORT_PATTERNED_TAIL",
+      "description": "Disabled in v1.2.1: contradicted Amendment A1 Policy Cap 3 (Moderate) on leeted Indic repeated-chunk tails and matched alphabetic prefix chunks.",
+      "pattern_type": "repeated_chunk",
+      "max_tier": "Weak",
+      "max_tier_id": 0,
+      "min_token_length": 4,
+      "enabled": false,
+      "conditions": {
+        "norm_word_plus_suffix": { "op": "==", "value": 1.0 },
+        "is_multiword_passphrase": { "op": "==", "value": 0.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "trailing_random_len": { "op": "==", "value": 0.0 },
+        "trailing_digit_len": { "op": ">=", "value": 3.0 },
+        "n_symbol": { "op": "<=", "value": 2.0 },
+        "length": { "op": "<=", "value": 20.0 },
+        "all_of": [
+          {
+            "any_of": [
+              { "digit_unique_ratio": { "op": "<=", "value": 0.25 } },
+              {
+                "all_of": [
+                  { "max_chunk_repeat": { "op": ">=", "value": 4.0 } },
+                  { "length": { "op": "<=", "value": 14.0 } }
+                ]
+              }
+            ]
+          },
+          {
+            "any_of": [
+              { "has_indic_token": { "op": "==", "value": 1.0 } },
+              { "has_common_token": { "op": "==", "value": 1.0 } },
+              { "dict_char_coverage": { "op": ">=", "value": 0.3 } },
+              {
+                "all_of": [
+                  { "indic_trigram_llr": { "op": ">=", "value": 0.5 } },
+                  { "indic_trigram_max_window_llr": { "op": ">=", "value": 0.9 } },
+                  { "pronounceability_cv_ratio": { "op": ">=", "value": 0.5 } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "R05_DOB_LOW_RANDOM",
       "description": "Contains a single word combined with a predictable calendar date or birth-date pattern.",
       "pattern_type": "dob_pattern",
@@ -112,15 +241,22 @@
       "enabled": true,
       "conditions": {
         "is_multiword_passphrase": { "op": "==", "value": 0.0 },
-        "alpha_segment_count": { "op": "<=", "value": 1.0 },
-        "uncovered_bruteforce_bits": { "op": "<", "value": 28.0 },
+        "alpha_segment_count": { "op": "==", "value": 1.0 },
+        "trailing_random_len": { "op": "==", "value": 0.0 },
+        "n_upper": { "op": "<=", "value": 1.0 },
         "n_symbol": { "op": "<=", "value": 3.0 },
         "length": { "op": "<=", "value": 22.0 },
         "any_of": [
           { "has_indic_token": { "op": "==", "value": 1.0 } },
           { "has_common_token": { "op": "==", "value": 1.0 } },
           { "dict_char_coverage": { "op": ">=", "value": 0.3 } },
-          { "pronounceability_cv_ratio": { "op": ">=", "value": 0.4 } }
+          {
+            "all_of": [
+              { "indic_trigram_llr": { "op": ">=", "value": 0.5 } },
+              { "indic_trigram_max_window_llr": { "op": ">=", "value": 0.9 } },
+              { "pronounceability_cv_ratio": { "op": ">=", "value": 0.5 } }
+            ]
+          }
         ]
       }
     },
@@ -128,6 +264,7 @@
       "id": "R06_YEAR_LOW_RANDOM_CAP",
       "description": "Combines a single word stem with a 4-digit year and minimal extra randomness.",
       "pattern_type": "feature_regex_cap",
+      "allow_phonetic_fallback": true,
       "max_tier": "Moderate",
       "max_tier_id": 1,
       "min_token_length": 4,
@@ -137,7 +274,8 @@
         "is_multiword_passphrase": { "op": "==", "value": 0.0 },
         "alpha_segment_count": { "op": "==", "value": 1.0 },
         "n_digit": { "op": "==", "value": 4.0 },
-        "uncovered_bruteforce_bits": { "op": "<", "value": 30.0 },
+        "trailing_random_len": { "op": "<=", "value": 1.0 },
+        "uncovered_bruteforce_bits": { "op": "<", "value": 48.0 },
         "n_upper": { "op": "<=", "value": 1.0 },
         "n_symbol": { "op": "<=", "value": 2.0 },
         "length": { "op": "<=", "value": 18.0 }

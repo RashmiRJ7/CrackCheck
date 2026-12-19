@@ -10,6 +10,7 @@
   const FEATURE_SPEC_VERSION = "1.2";
   const MAX_LEN = 128;
   const DICT_RANK_SENTINEL = 6.0;
+  const LOG10_2 = Math.log10(2.0);
   const FACTORIALS = Object.freeze([1, 1, 2, 6, 24, 120, 720]);
   const DAYS_IN_MONTH = Object.freeze([0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
   const VOWELS = new Set(["a", "e", "i", "o", "u"]);
@@ -487,7 +488,191 @@
     return (hasL ? 26 : 0) + (hasU ? 26 : 0) + (hasD ? 10 : 0) + (hasS ? 33 : 0);
   }
 
-  function computeDictAndEstimator(raw, norm, lowerRaw, dictRanks, lexicon) {
+  function isSeparatorCode(code) {
+    return !isAsciiLetterCode(code) && !isAsciiDigitCode(code);
+  }
+
+  function isCleanCaseSpan(raw, start, end) {
+    let hasUp = false;
+    let hasLo = false;
+    let nonFirstUp = false;
+    for (let k = start; k < end; k++) {
+      const code = raw.charCodeAt(k);
+      if (isAsciiUpperCode(code)) {
+        hasUp = true;
+        if (k > start) {
+          nonFirstUp = true;
+        }
+      } else if (isAsciiLowerCode(code)) {
+        hasLo = true;
+      }
+    }
+    return !(hasUp && hasLo && nonFirstUp);
+  }
+
+  function scorePhoneticRun(runNorm, indicTrigrams) {
+    const rlen = runNorm.length;
+    if (rlen < 2) {
+      return { meanLlr: 0.0, maxWinLlr: 0.0, cvRatio: 0.0 };
+    }
+    const llrMap =
+      indicTrigrams && indicTrigrams.llr instanceof Map ? indicTrigrams.llr : new Map();
+    const defaultLlr =
+      indicTrigrams && typeof indicTrigrams.defaultLlr === "number"
+        ? indicTrigrams.defaultLlr
+        : 0.0;
+    const padded = `^${runNorm}$`;
+    const count = padded.length - 2;
+    const triVals = new Array(count);
+    let total = 0.0;
+    for (let idx = 0; idx < count; idx++) {
+      const tri = padded.slice(idx, idx + 3);
+      const val = llrMap.has(tri) ? llrMap.get(tri) : defaultLlr;
+      triVals[idx] = val;
+      total += val;
+    }
+    const meanLlr = total / count;
+
+    let maxWinLlr = meanLlr;
+    if (count > 4) {
+      let winSum = triVals[0] + triVals[1] + triVals[2] + triVals[3];
+      let maxSum = winSum;
+      for (let idx = 4; idx < count; idx++) {
+        winSum += triVals[idx] - triVals[idx - 4];
+        if (winSum > maxSum) {
+          maxSum = winSum;
+        }
+      }
+      maxWinLlr = maxSum / 4.0;
+    }
+
+    let cvPairs = 0;
+    for (let idx = 0; idx < rlen - 1; idx++) {
+      const v1 = VOWELS.has(runNorm[idx]);
+      const v2 = VOWELS.has(runNorm[idx + 1]);
+      if (v1 !== v2) {
+        cvPairs += 1;
+      }
+    }
+    const cvRatio = cvPairs / (rlen - 1);
+    return { meanLlr, maxWinLlr, cvRatio };
+  }
+
+  function evalPhoneticSpan(raw, normClean, start, end, indicTrigrams) {
+    let s = start;
+    let e = end;
+    while (
+      e > s &&
+      e < raw.length &&
+      (raw[e - 1] === "@" || raw[e - 1] === "$") &&
+      isAsciiDigitCode(raw.charCodeAt(e))
+    ) {
+      e -= 1;
+    }
+    const rlen = e - s;
+    if (rlen < 5 || !isCleanCaseSpan(raw, s, e)) {
+      return null;
+    }
+    let leetN = 0;
+    for (let k = s; k < e; k++) {
+      const ch = raw[k];
+      if (
+        Object.prototype.hasOwnProperty.call(LEET_MAP, ch) ||
+        !isAsciiLetterCode(raw.charCodeAt(k))
+      ) {
+        leetN += 1;
+      }
+    }
+    if (leetN > 2) {
+      return null;
+    }
+    const sc = scorePhoneticRun(normClean.slice(s, e), indicTrigrams);
+    if (
+      (sc.meanLlr >= 0.45 || (sc.meanLlr >= 0.25 && sc.maxWinLlr >= 0.9)) &&
+      sc.cvRatio >= 0.5
+    ) {
+      let priorBits = 12.0 + 0.5 * (rlen - 5);
+      if (priorBits > 16.0) {
+        priorBits = 16.0;
+      }
+      return { start: s, end: e, priorBits, hasLeet: leetN > 0 };
+    }
+    return null;
+  }
+
+  function findPhoneticStems(raw, indicTrigrams) {
+    if (
+      !raw ||
+      !indicTrigrams ||
+      !(indicTrigrams.llr instanceof Map) ||
+      indicTrigrams.llr.size === 0
+    ) {
+      return [];
+    }
+    const normClean = normLeetSingleDigits(raw);
+    const n = normClean.length;
+    const stems = [];
+    let i = 0;
+    while (i < n) {
+      if (isAsciiLowerCode(normClean.charCodeAt(i))) {
+        let j = i + 1;
+        while (j < n && isAsciiLowerCode(normClean.charCodeAt(j))) {
+          j += 1;
+        }
+        const splitPoints = [];
+        for (let k = i; k < j; k++) {
+          if (raw[k] === "@" || raw[k] === "$") {
+            splitPoints.push(k);
+          }
+        }
+        let hasWordBoundary = false;
+        for (let idx = 0; idx < splitPoints.length; idx++) {
+          const k = splitPoints[idx];
+          if (
+            k > i &&
+            k + 1 < j &&
+            isAsciiLowerCode(raw.charCodeAt(k - 1)) &&
+            isAsciiUpperCode(raw.charCodeAt(k + 1))
+          ) {
+            hasWordBoundary = true;
+            break;
+          }
+        }
+        const whole = hasWordBoundary
+          ? null
+          : evalPhoneticSpan(raw, normClean, i, j, indicTrigrams);
+        if (whole !== null) {
+          stems.push(whole);
+        } else if (splitPoints.length > 0) {
+          const parts = [i];
+          for (let idx = 0; idx < splitPoints.length; idx++) {
+            const k = splitPoints[idx];
+            parts.push(k);
+            parts.push(k + 1);
+          }
+          parts.push(j);
+          for (let pIdx = 0; pIdx < parts.length; pIdx += 2) {
+            const subStem = evalPhoneticSpan(
+              raw,
+              normClean,
+              parts[pIdx],
+              parts[pIdx + 1],
+              indicTrigrams
+            );
+            if (subStem !== null) {
+              stems.push(subStem);
+            }
+          }
+        }
+        i = j;
+      } else {
+        i += 1;
+      }
+    }
+    return stems;
+  }
+
+  function computeDictAndEstimator(raw, norm, lowerRaw, dictRanks, lexicon, indicTrigrams) {
     const n = raw.length;
     if (n === 0) {
       return {
@@ -528,27 +713,43 @@
     }
 
     const poolAll = charPoolSize(raw);
-    const bfCharLog10 = poolAll > 1 ? Math.log10(poolAll) : Math.log10(2.0);
+    const bfCharLog10 = poolAll > 1 ? Math.log10(poolAll) : LOG10_2;
+
+    const stems = findPhoneticStems(raw, indicTrigrams);
+    const stemByStart = new Map();
+    for (let sIdx = 0; sIdx < stems.length; sIdx++) {
+      stemByStart.set(stems[sIdx].start, stems[sIdx]);
+    }
 
     let bestLog10Rank = DICT_RANK_SENTINEL;
-    let estSegLog10 = 0.0;
-    let nSegs = 0;
-    const uncoveredChars = [];
+    const INF = 1e18;
 
-    let i = 0;
-    while (i < n) {
-      let bestGain = 0.0;
-      let bestLen = 0;
-      let bestCost = 0.0;
+    // DP pass 1: boundary-aware minimum-cost segmentation for est_log10_guesses
+    const dpCost = new Array(n + 1).fill(INF);
+    dpCost[0] = 0.0;
+    const dpPrev = new Array(n + 1).fill(0);
+    const dpKind = new Array(n + 1).fill(0);
+    const dpSegCost = new Array(n + 1).fill(0.0);
+
+    for (let i = 0; i < n; i++) {
+      const base = dpCost[i];
+      // 0) Uncovered single character
+      const c0 = base + bfCharLog10;
+      if (c0 < dpCost[i + 1]) {
+        dpCost[i + 1] = c0;
+        dpPrev[i + 1] = i;
+        dpKind[i + 1] = 0;
+        dpSegCost[i + 1] = 0.0;
+      }
 
       // 1) Year (4 digits 1900..2099)
       if (i + 4 <= n && isYearWindow(raw, i)) {
         const cost = Math.log10(200.0);
-        const gain = 4.0 * bfCharLog10 - cost;
-        if (gain > bestGain) {
-          bestGain = gain;
-          bestLen = 4;
-          bestCost = cost;
+        if (cost < 4.0 * bfCharLog10 && base + cost < dpCost[i + 4]) {
+          dpCost[i + 4] = base + cost;
+          dpPrev[i + 4] = i;
+          dpKind[i + 4] = 1;
+          dpSegCost[i + 4] = cost;
         }
       }
 
@@ -559,11 +760,11 @@
       }
       if (rLen >= 3) {
         const cost = Math.log10((poolAll > 2 ? poolAll : 2) * rLen);
-        const gain = rLen * bfCharLog10 - cost;
-        if (gain > bestGain) {
-          bestGain = gain;
-          bestLen = rLen;
-          bestCost = cost;
+        if (cost < rLen * bfCharLog10 && base + cost < dpCost[i + rLen]) {
+          dpCost[i + rLen] = base + cost;
+          dpPrev[i + rLen] = i;
+          dpKind[i + rLen] = 2;
+          dpSegCost[i + rLen] = cost;
         }
       }
 
@@ -591,20 +792,26 @@
           }
           if (sLen >= 3) {
             const cost = Math.log10(26.0 * sLen);
-            const gain = sLen * bfCharLog10 - cost;
-            if (gain > bestGain) {
-              bestGain = gain;
-              bestLen = sLen;
-              bestCost = cost;
+            if (cost < sLen * bfCharLog10 && base + cost < dpCost[i + sLen]) {
+              dpCost[i + sLen] = base + cost;
+              dpPrev[i + sLen] = i;
+              dpKind[i + sLen] = 3;
+              dpSegCost[i + sLen] = cost;
             }
           }
         }
       }
 
-      // 4) Lexicon-aware dictionary substring match len >= 3 on norm (longest down to 3)
+      // 4) Lexicon-aware dictionary substring match len >= 3 on norm
       if (maxTok >= 3) {
         const lim = maxTok < n - i ? maxTok : n - i;
         for (let len = lim; len >= 3; len--) {
+          if (
+            len <= 4 &&
+            (isSeparatorCode(raw.charCodeAt(i)) || isSeparatorCode(raw.charCodeAt(i + len - 1)))
+          ) {
+            continue;
+          }
           const rank = lookupRank(norm.slice(i, i + len), len);
           if (rank !== undefined) {
             const lr = Math.log10(rank);
@@ -628,63 +835,139 @@
             }
             const pen = (hasUp && hasLo ? 0.45 : 0.0) + (hasLt ? 0.6 : 0.0);
             const cost = lr + pen;
-            const gain = len * bfCharLog10 - cost;
-            if (gain > bestGain) {
-              bestGain = gain;
-              bestLen = len;
-              bestCost = cost;
+            if (cost < len * bfCharLog10 && base + cost < dpCost[i + len]) {
+              dpCost[i + len] = base + cost;
+              dpPrev[i + len] = i;
+              dpKind[i + len] = 4;
+              dpSegCost[i + len] = cost;
             }
           }
         }
       }
 
-      if (bestLen > 0) {
-        estSegLog10 += bestCost;
-        nSegs += 1;
-        i += bestLen;
-      } else {
-        uncoveredChars.push(raw[i]);
-        i += 1;
+      // 5) Unseen phonetic Indic stem discount (len >= 5, clean case, <= 2 leet)
+      const stemInfo = stemByStart.get(i);
+      if (stemInfo !== undefined) {
+        const cost = stemInfo.priorBits * LOG10_2 + (stemInfo.hasLeet ? 0.6 : 0.0);
+        if (cost < (stemInfo.end - i) * bfCharLog10 && base + cost < dpCost[stemInfo.end]) {
+          dpCost[stemInfo.end] = base + cost;
+          dpPrev[stemInfo.end] = i;
+          dpKind[stemInfo.end] = 5;
+          dpSegCost[stemInfo.end] = cost;
+        }
       }
     }
 
-    // Pure longest-first non-overlapping dictionary scan for coverage and remainder bits
-    let f1Covered = 0;
-    let f1UncovStr = "";
-    if (maxTok >= 3) {
-      let j = 0;
-      while (j < n) {
-        let found = 0;
+    let estSegLog10 = 0.0;
+    let nSegs = 0;
+    const uncoveredChars = [];
+    let bt = n;
+    while (bt > 0) {
+      const prev = dpPrev[bt];
+      if (dpKind[bt] === 0) {
+        uncoveredChars.push(raw[prev]);
+      } else {
+        estSegLog10 += dpSegCost[bt];
+        nSegs += 1;
+      }
+      bt = prev;
+    }
+
+    // DP pass 2: boundary-aware max-coverage dictionary/lexicon scan (tie-break: lower rank sum)
+    const covDp = new Array(n + 1).fill(-1);
+    const rankDp = new Array(n + 1).fill(INF);
+    const cPrev = new Array(n + 1).fill(0);
+    const cMatched = new Array(n + 1).fill(false);
+    covDp[0] = 0;
+    rankDp[0] = 0.0;
+
+    for (let j = 0; j < n; j++) {
+      if (
+        covDp[j] > covDp[j + 1] ||
+        (covDp[j] === covDp[j + 1] && rankDp[j] < rankDp[j + 1])
+      ) {
+        covDp[j + 1] = covDp[j];
+        rankDp[j + 1] = rankDp[j];
+        cPrev[j + 1] = j;
+        cMatched[j + 1] = false;
+      }
+      if (maxTok >= 3) {
         const lim = maxTok < n - j ? maxTok : n - j;
         for (let len = lim; len >= 3; len--) {
+          if (
+            len <= 4 &&
+            (isSeparatorCode(raw.charCodeAt(j)) || isSeparatorCode(raw.charCodeAt(j + len - 1)))
+          ) {
+            continue;
+          }
           const rank = lookupRank(norm.slice(j, j + len), len);
           if (rank !== undefined) {
             const lr = Math.log10(rank);
             if (lr < bestLog10Rank) {
               bestLog10Rank = lr;
             }
-            found = len;
-            break;
+            const nextCov = covDp[j] + len;
+            const nextRank = rankDp[j] + lr;
+            if (
+              nextCov > covDp[j + len] ||
+              (nextCov === covDp[j + len] && nextRank < rankDp[j + len])
+            ) {
+              covDp[j + len] = nextCov;
+              rankDp[j + len] = nextRank;
+              cPrev[j + len] = j;
+              cMatched[j + len] = true;
+            }
           }
         }
-        if (found > 0) {
-          f1Covered += found;
-          j += found;
-        } else {
-          f1UncovStr += raw[j];
-          j += 1;
-        }
       }
-    } else {
-      f1UncovStr = raw;
     }
 
-    const dictCharCoverage = f1Covered / n;
-    let uncoveredBruteforceBits = 0.0;
+    const dictMask = new Array(n).fill(false);
+    let cbt = n;
+    while (cbt > 0) {
+      const prev = cPrev[cbt];
+      if (cMatched[cbt]) {
+        for (let k = prev; k < cbt; k++) {
+          dictMask[k] = true;
+        }
+      }
+      cbt = prev;
+    }
+
+    const dictCharCoverage = covDp[n] / n;
+
+    // Phonetic stem discount on uncovered_bruteforce_bits (does NOT inflate dict_char_coverage)
+    let phoneticBits = 0.0;
+    const phonMask = new Array(n).fill(false);
+    for (let sIdx = 0; sIdx < stems.length; sIdx++) {
+      const st = stems[sIdx];
+      const uncovIn = [];
+      for (let k = st.start; k < st.end; k++) {
+        if (!dictMask[k]) {
+          uncovIn.push(k);
+        }
+      }
+      if (uncovIn.length >= 4) {
+        phoneticBits += st.priorBits * (uncovIn.length / (st.end - st.start));
+        for (let uIdx = 0; uIdx < uncovIn.length; uIdx++) {
+          phonMask[uncovIn[uIdx]] = true;
+        }
+      }
+    }
+
+    let f1UncovStr = "";
+    for (let k = 0; k < n; k++) {
+      if (!dictMask[k] && !phonMask[k]) {
+        f1UncovStr += raw[k];
+      }
+    }
+
+    let remBits = 0.0;
     if (f1UncovStr.length > 0) {
       const poolUncov = charPoolSize(f1UncovStr);
-      uncoveredBruteforceBits = poolUncov > 0 ? f1UncovStr.length * Math.log2(poolUncov) : 0.0;
+      remBits = poolUncov > 0 ? f1UncovStr.length * Math.log2(poolUncov) : 0.0;
     }
+    const uncoveredBruteforceBits = phoneticBits + remBits;
 
     if (uncoveredChars.length > 0) {
       const poolU = charPoolSize(uncoveredChars.join(""));
@@ -770,52 +1053,12 @@
       };
     }
 
-    const llrMap =
-      indicTrigrams && indicTrigrams.llr instanceof Map ? indicTrigrams.llr : new Map();
-    const defaultLlr =
-      indicTrigrams && typeof indicTrigrams.defaultLlr === "number"
-        ? indicTrigrams.defaultLlr
-        : 0.0;
-    const padded = `^${bestRun}$`;
-    const count = padded.length - 2;
-    const triVals = new Array(count);
-    let total = 0.0;
-    for (let idx = 0; idx < count; idx++) {
-      const tri = padded.slice(idx, idx + 3);
-      const val = llrMap.has(tri) ? llrMap.get(tri) : defaultLlr;
-      triVals[idx] = val;
-      total += val;
-    }
-    const meanLlr = total / count;
-
-    let maxWinLlr = meanLlr;
-    if (count > 4) {
-      let winSum = triVals[0] + triVals[1] + triVals[2] + triVals[3];
-      let maxSum = winSum;
-      for (let idx = 4; idx < count; idx++) {
-        winSum += triVals[idx] - triVals[idx - 4];
-        if (winSum > maxSum) {
-          maxSum = winSum;
-        }
-      }
-      maxWinLlr = maxSum / 4.0;
-    }
-
-    let cvPairs = 0;
-    for (let idx = 0; idx < rlen - 1; idx++) {
-      const v1 = VOWELS.has(bestRun[idx]);
-      const v2 = VOWELS.has(bestRun[idx + 1]);
-      if (v1 !== v2) {
-        cvPairs += 1;
-      }
-    }
-    const cvRatio = cvPairs / (rlen - 1);
-
+    const sc = scorePhoneticRun(bestRun, indicTrigrams);
     return {
-      indicTrigramLlr: meanLlr,
+      indicTrigramLlr: sc.meanLlr,
       longestAlphaRunLen: rlen,
-      indicTrigramMaxWindowLlr: maxWinLlr,
-      pronounceabilityCvRatio: cvRatio,
+      indicTrigramMaxWindowLlr: sc.maxWinLlr,
+      pronounceabilityCvRatio: sc.cvRatio,
     };
   }
 
@@ -1107,12 +1350,19 @@
     const hasCommonToken = commonMatch.longest > 0 ? 1 : 0;
     const commonCoverage = commonMatch.covered / n;
 
-    const dictEst = computeDictAndEstimator(raw, norm, lowerRaw, resolvedDict, {
-      indic: indicSet,
-      common: commonSet,
-      indicMax,
-      commonMax,
-    });
+    const dictEst = computeDictAndEstimator(
+      raw,
+      norm,
+      lowerRaw,
+      resolvedDict,
+      {
+        indic: indicSet,
+        common: commonSet,
+        indicMax,
+        commonMax,
+      },
+      resolvedTrig
+    );
     const hasDobPattern = computeHasDobPattern(raw);
     const digitUniqueRatio = nDigit > 0 ? distinctDigits.size / nDigit : 0.0;
     const maxChunkRepeat = computeMaxChunkRepeat(lowerRaw);
