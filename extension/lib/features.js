@@ -1078,7 +1078,36 @@
     if (computeWordPlusSuffix(raw) === 1) {
       return 1;
     }
-    const normClean = normLeetSingleDigits(raw);
+    const lower = toAsciiLower(raw);
+    let normClean = "";
+    let p = 0;
+    while (p < n) {
+      const ch = lower[p];
+      if (isAsciiDigitCode(ch.charCodeAt(0))) {
+        let q = p;
+        while (q < n && isAsciiDigitCode(lower.charCodeAt(q))) {
+          q += 1;
+        }
+        if (q - p >= 2) {
+          normClean += lower.slice(p, q);
+        } else {
+          normClean += Object.prototype.hasOwnProperty.call(LEET_MAP, ch) ? LEET_MAP[ch] : ch;
+        }
+        p = q;
+      } else if (
+        (raw[p] === "@" || raw[p] === "$") &&
+        p > 0 &&
+        p + 1 < n &&
+        isAsciiLowerCode(raw.charCodeAt(p - 1)) &&
+        isAsciiUpperCode(raw.charCodeAt(p + 1))
+      ) {
+        normClean += raw[p];
+        p += 1;
+      } else {
+        normClean += Object.prototype.hasOwnProperty.call(LEET_MAP, ch) ? LEET_MAP[ch] : ch;
+        p += 1;
+      }
+    }
     const m = normClean.length;
     let i = 0;
     while (i < m && isAsciiLowerCode(normClean.charCodeAt(i))) {

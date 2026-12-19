@@ -119,8 +119,10 @@
     const tokens = new Set();
     let alphaSegments = 0;
     let exactKnown = false;
-    // Split on non-word delimiters AND around >=2-digit numeric runs so attached years/DOBs separate cleanly.
-    const rough = raw.split(/[^A-Za-z0-9@$]+/);
+    // Split on lower@Upper / lower$Upper word boundaries (e.g. 'Godavari@AmberSky38'),
+    // then on non-word delimiters AND around >=2-digit numeric runs.
+    const splitRaw = raw.replace(/([a-z])[@$]([A-Z])/g, "$1 $2");
+    const rough = splitRaw.split(/[^A-Za-z0-9@$]+/);
     for (let i = 0; i < rough.length; i++) {
       const chunk = rough[i];
       if (!chunk) continue;
@@ -325,8 +327,21 @@
       ) {
         end -= 1;
       }
-    } else {
+    } else if (trailingDigitLen > 0) {
       end = Math.max(0, n - trailingDigitLen);
+    } else if (
+      n >= 3 &&
+      !isAsciiLetterCode(raw.charCodeAt(n - 1)) &&
+      !isAsciiDigitCode(raw.charCodeAt(n - 1)) &&
+      isAsciiDigitCode(raw.charCodeAt(n - 2))
+    ) {
+      let dStart = n - 1;
+      while (dStart > 0 && isAsciiDigitCode(raw.charCodeAt(dStart - 1))) {
+        dStart -= 1;
+      }
+      if (n - 1 - dStart >= 2) {
+        end = dStart;
+      }
     }
     if (end === 0) return 0;
     const normClean = normLeetSingleDigits(raw.slice(0, end));

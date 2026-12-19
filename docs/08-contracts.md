@@ -345,6 +345,8 @@ Fields per `RuleObject`:
 > **Revision Note (`schema_version: "1.2.2"`, Amendment A6):** Added `R03B_PURE_ALPHA_KNOWN_LONG` (`pure_alpha_cap`, `max_tier: "Weak"`, `max_tier_id: 0`) for single pure-alphabetic strings of length `15..20` with `is_multiword_passphrase == 0`, `alpha_segment_count == 1`, `n_upper <= 1`, `est_log10_guesses < 5.5`, `uncovered_bruteforce_bits < 10.0`, and `indic_coverage >= 0.85`. No new condition keys or engine code changes required.
 >
 > **Revision Note (`schema_version: "1.2.3"`, Amendment A7):** Added a no-symbol phonetic branch inside `R02_KNOWN_TOKEN_SHORT_NUMERIC` (`n_symbol == 0`, `norm_word_plus_suffix == 1`, `indic_trigram_llr >= 1.5`, `indic_trigram_max_window_llr >= 2.0`, `pronounceability_cv_ratio >= 0.5`, `trailing_digit_len <= 4`, `uncovered_bruteforce_bits < 36.0`, `est_log10_guesses < 7.5`) to catch lowercase unseen Indic `name + 1..4 digits` passwords. No new condition keys or engine code changes required.
+>
+> **Revision Note (Amendment A8 — Feature/Rule Boundary Alignment):** `compute_norm_word_plus_suffix` (`ml/features.py` & `extension/lib/features.js`) preserves `@`/`$` as non-letter word boundaries when flanked by `[a-z]` and `[A-Z]` (`lower@Upper`); `compute_token_stats` (`ml/hybrid.py` & `extension/lib/rules.js`) splits on `([a-z])[@$]([A-Z])`; and `compute_trailing_random_len` strips a single trailing punctuation character directly following a `>= 2`-digit run (e.g., `2025!`, `123!`).
 
 ---
 

@@ -67,6 +67,9 @@ def _strip_edge_symbols(seg: str) -> str:
     return seg.strip("@$")
 
 
+_WORD_SEP_AT_DOLLAR_RE = re.compile(r"([a-z])[@$]([A-Z])")
+
+
 def compute_token_stats(
     raw: str, min_len: int = 4, lex_sets: dict[str, set[str]] | None = None
 ) -> tuple[set[str], int, bool]:
@@ -74,7 +77,9 @@ def compute_token_stats(
     tokens: set[str] = set()
     alpha_segments = 0
     exact_known = False
-    for chunk in _ROUGH_SPLIT_RE.split(raw):
+    # Treat lower@Upper / lower$Upper as word boundaries (e.g. 'Godavari@AmberSky38').
+    split_raw = _WORD_SEP_AT_DOLLAR_RE.sub(r"\1 \2", raw)
+    for chunk in _ROUGH_SPLIT_RE.split(split_raw):
         if not chunk:
             continue
         for seg in _MULTI_DIGIT_RE.split(chunk):
@@ -199,13 +204,25 @@ def compute_trailing_random_len(raw: str, has_dob_pattern: float, trailing_digit
     n = len(raw)
     if n == 0:
         return 0
-    # Strip trailing digits (or separated date tail when has_dob_pattern == 1).
+    # Strip trailing digits (or separated date tail when has_dob_pattern == 1),
+    # or a single trailing punctuation char directly following >= 2 digits (e.g. '2025!', '123!').
     end = n
     if has_dob_pattern == 1.0:
         while end > 0 and (features._is_ascii_digit(raw[end - 1]) or raw[end - 1] in ("-", "/", ".")):
             end -= 1
-    else:
+    elif trailing_digit_len > 0:
         end = max(0, n - trailing_digit_len)
+    elif (
+        n >= 3
+        and not features._is_ascii_letter(raw[n - 1])
+        and not features._is_ascii_digit(raw[n - 1])
+        and features._is_ascii_digit(raw[n - 2])
+    ):
+        d_start = n - 1
+        while d_start > 0 and features._is_ascii_digit(raw[d_start - 1]):
+            d_start -= 1
+        if (n - 1) - d_start >= 2:
+            end = d_start
     if end == 0:
         return 0
     # Walk the leading alphabetic / clean-leet stem (allow single-char leet inside word).

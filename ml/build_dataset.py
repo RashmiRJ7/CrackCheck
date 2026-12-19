@@ -232,8 +232,26 @@ def apply_a1_policy_caps(
     max_seq = features.compute_longest_sequence_run(lower_raw)
     max_chunk = features.compute_max_chunk_repeat(lower_raw)
 
-    # Leading leeted/alpha stem + single optional separator + digit tail (no extra random chars in between)
-    tail_start = n - trailing_digits
+    # Leading leeted/alpha stem + single optional separator + digit tail (+ optional 1 trailing symbol after >=2 digits)
+    eff_end = n
+    trailing_sym_after_digits = False
+    eff_trailing_digits = trailing_digits
+    if (
+        trailing_digits == 0
+        and n >= 3
+        and not features._is_ascii_letter(raw[n - 1])
+        and not features._is_ascii_digit(raw[n - 1])
+        and features._is_ascii_digit(raw[n - 2])
+    ):
+        d_start = n - 1
+        while d_start > 0 and features._is_ascii_digit(raw[d_start - 1]):
+            d_start -= 1
+        if (n - 1) - d_start >= 2:
+            eff_end = n - 1
+            eff_trailing_digits = (n - 1) - d_start
+            trailing_sym_after_digits = True
+
+    tail_start = eff_end - eff_trailing_digits
     stem_part = raw[:tail_start]
     sep_count = 0
     while stem_part and not features._is_ascii_letter(stem_part[-1]) and not features._is_ascii_digit(stem_part[-1]):
@@ -252,13 +270,13 @@ def apply_a1_policy_caps(
         )
     )
 
-    tail_str = raw[tail_start:]
+    tail_str = raw[tail_start:eff_end]
     distinct_tail_digits = set(tail_str)
-    tail_uniq_ratio = (len(distinct_tail_digits) / trailing_digits) if trailing_digits > 0 else 1.0
+    tail_uniq_ratio = (len(distinct_tail_digits) / eff_trailing_digits) if eff_trailing_digits > 0 else 1.0
 
     # For Policy Cap 2, ensure the stem itself isn't followed by extra non-separator random characters
     strict_stem_plus_digits = False
-    if has_clean_leeted_stem and trailing_digits >= 1:
+    if has_clean_leeted_stem and eff_trailing_digits >= 1:
         strict_stem_plus_digits = True
     elif norm_wps == 1:
         if has_dob == 1 and uncov_bits < 15.0:
@@ -272,9 +290,13 @@ def apply_a1_policy_caps(
     if is_alpha_only and n <= 14:
         cap = min(cap, 1)
 
-    # Policy Cap 2: Known INDIC/dict stem + optional separator + year / DOB / short numeric suffix (<= 4 digits) -> Weak (1)
+    # Policy Cap 2: Known INDIC/dict stem + optional separator + year / DOB / short numeric suffix (<= 4 digits)
+    # (+ optional single trailing punctuation char directly after >=2 digits, e.g. 'Belagavi2025!', 'Sahyadri123!') -> Weak (1)
     if known_stem and strict_stem_plus_digits and (
-        has_year_any == 1 or has_dob == 1 or (1 <= trailing_digits <= 4)
+        has_year_any == 1
+        or has_dob == 1
+        or (1 <= trailing_digits <= 4)
+        or (trailing_sym_after_digits and 2 <= eff_trailing_digits <= 4)
     ):
         cap = min(cap, 1)
 
@@ -940,7 +962,7 @@ def _generate_seen_indic_pattern_rows(
         k = min(len(elig), rng.randint(min_k, max_k))
         chosen = set(rng.sample(elig, k))
         out = "".join(rng.choice(inv_leet[ch]) if i in chosen else ch for i, ch in enumerate(tok))
-        if rng.random() < 0.6 and "a" <= out[0] <= "z":
+        if rng.random() < 0.5 and "a" <= out[0] <= "z":
             out = out[0].upper() + out[1:]
         return out
 
@@ -957,10 +979,12 @@ def _generate_seen_indic_pattern_rows(
     digits_only = "0123456789"
     long_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_+="
     med_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$_-"
+    trail_syms = ("!", ".", "#", "?", "@", "$")
     families = (
         "pure_alpha",
         "word_year",
         "word_dob",
+        "word_short_digits",
         "word_leet_weak",
         "word_leet_chunks",
         "word_moderate_digits",
@@ -977,18 +1001,27 @@ def _generate_seen_indic_pattern_rows(
         fam = families[attempts % len(families)]
         attempts += 1
         tok = rng.choice(seen_tokens)
-        base = tok[0].upper() + tok[1:] if rng.random() < 0.6 else tok
+        base = tok[0].upper() + tok[1:] if rng.random() < 0.5 else tok
         sep = _pick_sep(base, allow_empty=True)
 
         if fam == "pure_alpha":
+            r_case = rng.random()
             if 6 <= len(tok) <= 14:
-                pw = base if rng.random() < 0.8 else tok.upper()
+                pw = (tok[0].upper() + tok[1:]) if r_case < 0.45 else (tok if r_case < 0.85 else tok.upper())
             else:
                 tok2 = rng.choice(seen_tokens)
-                cand = (tok + tok2)[:14]
-                pw = cand[0].upper() + cand[1:] if rng.random() < 0.5 else cand
+                max_len = 18 if rng.random() < 0.35 else 14
+                cand = (tok + tok2)[:max_len]
+                pw = (cand[0].upper() + cand[1:]) if r_case < 0.5 else cand
         elif fam == "word_year":
-            pw = f"{base}{sep}{rng.randint(1965, 2026)}"
+            ts = rng.choice(trail_syms) if rng.random() < 0.25 else ""
+            pw = f"{base}{sep}{rng.randint(1965, 2026)}{ts}"
+        elif fam == "word_short_digits":
+            # Balanced lowercase vs Capitalized Indic word + optional sep + 1..4 digits (+ optional single trailing sym)
+            dlen = rng.randint(1, 4)
+            tail = rng.choice(("12", "123", "1234", "99", "07", "01", "24", "25")) if rng.random() < 0.4 else "".join(rng.choice(digits_only) for _ in range(dlen))
+            ts = rng.choice(trail_syms) if (len(tail) >= 2 and rng.random() < 0.25) else ""
+            pw = f"{base}{sep}{tail}{ts}"
         elif fam == "word_dob":
             dd = f"{rng.randint(1, 28):02d}"
             mm = f"{rng.randint(1, 12):02d}"
@@ -1010,9 +1043,12 @@ def _generate_seen_indic_pattern_rows(
             lsep = _pick_sep(leeted, allow_empty=True)
             tail_kind = rng.random()
             if tail_kind < 0.45:
-                tail = str(rng.randint(1970, 2026))
+                ts = rng.choice(trail_syms) if rng.random() < 0.2 else ""
+                tail = f"{rng.randint(1970, 2026)}{ts}"
             elif tail_kind < 0.75:
-                tail = "".join(rng.choice(digits_only) for _ in range(rng.randint(2, 4)))
+                digits_t = "".join(rng.choice(digits_only) for _ in range(rng.randint(2, 4)))
+                ts = rng.choice(trail_syms) if rng.random() < 0.2 else ""
+                tail = f"{digits_t}{ts}"
             else:
                 dd = f"{rng.randint(1, 28):02d}"
                 mm = f"{rng.randint(1, 12):02d}"
@@ -1064,10 +1100,19 @@ def _generate_seen_indic_pattern_rows(
             suf = "".join(rng.choice(long_chars) for _ in range(rng.randint(9, 16)))
             pw = f"{base}{sep}{suf}"
         else:
-            # D4 hard negative (Very Strong): 4-5 uncorrelated multi-word passphrase
-            words = [rng.choice(seen_tokens) for _ in range(rng.randint(4, 5))]
-            psep = rng.choice(("-", "_", " ", "."))
-            pw = psep.join(words)
+            if rng.random() < 0.35:
+                # D4 hard negative: TitleCase multi-word with '@'/'$'/'!'/'#' separator + 1-2 digits
+                w1 = rng.choice(seen_tokens).capitalize()
+                w2 = rng.choice(seen_tokens).capitalize()
+                w3 = rng.choice(seen_tokens).capitalize() if rng.random() < 0.65 else ""
+                msep = rng.choice(("@", "$", "!", "#", "_"))
+                digs = "".join(rng.choice(digits_only) for _ in range(rng.randint(1, 2)))
+                pw = f"{w1}{msep}{w2}{w3}{digs}"
+            else:
+                # D4 hard negative (Very Strong): 4-5 uncorrelated multi-word passphrase
+                words = [rng.choice(seen_tokens) for _ in range(rng.randint(4, 5))]
+                psep = rng.choice(("-", "_", " ", "."))
+                pw = psep.join(words)
 
         if _classify_clean(pw) is not None or pw in seen_passwords:
             continue

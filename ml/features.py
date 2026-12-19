@@ -925,13 +925,43 @@ def compute_indic_name_likeness(
 
 
 def compute_norm_word_plus_suffix(raw: str) -> int:
-    """Return 1 if raw starts with [A-Za-z] and _norm_leet_single_digits(raw) is letters then non-letters."""
+    """Return 1 if raw starts with [A-Za-z] and _norm_leet_single_digits(raw) is letters then non-letters.
+
+    Preserves '@'/'$' as non-letter word separators when flanked by [a-z] on the left and [A-Z] on the right
+    (e.g. 'Godavari@AmberSky38' -> 0), while keeping leet usage (e.g. 'P@ssword2025', 'Belagavi@2005') -> 1.
+    """
     n = len(raw)
     if n < 2 or not _is_ascii_letter(raw[0]):
         return 0
     if compute_word_plus_suffix(raw) == 1:
         return 1
-    norm_clean = _norm_leet_single_digits(raw)
+    lower = _to_ascii_lower(raw)
+    chars: list[str] = []
+    i = 0
+    while i < n:
+        ch = lower[i]
+        if _is_ascii_digit(ch):
+            j = i
+            while j < n and _is_ascii_digit(lower[j]):
+                j += 1
+            if j - i >= 2:
+                chars.append(lower[i:j])
+            else:
+                chars.append(LEET_MAP.get(ch, ch))
+            i = j
+        elif (
+            raw[i] in ("@", "$")
+            and i > 0
+            and i + 1 < n
+            and _is_ascii_lower(raw[i - 1])
+            and _is_ascii_upper(raw[i + 1])
+        ):
+            chars.append(raw[i])
+            i += 1
+        else:
+            chars.append(LEET_MAP.get(ch, ch))
+            i += 1
+    norm_clean = "".join(chars)
     m = len(norm_clean)
     i = 0
     while i < m and _is_ascii_lower(norm_clean[i]):

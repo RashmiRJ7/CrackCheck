@@ -17,6 +17,9 @@
   };
 
   function loadJson(file) {
+    if (typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.getURL !== "function") {
+      return Promise.reject(new Error("Extension was reloaded — please refresh this page."));
+    }
     const url = chrome.runtime.getURL("data/" + file);
 
     return fetch(url).then(function (response) {
@@ -47,6 +50,9 @@
       assets.preparedModel = CrackModel.prepareModel(assets.model);
 
       return assets;
+    }).catch(function (error) {
+      assetsPromise = null;
+      throw error;
     });
 
     return assetsPromise;
